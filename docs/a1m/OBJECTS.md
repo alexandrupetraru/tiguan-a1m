@@ -50,4 +50,4 @@ The streaming decoder reproduced the earlier batch analysis across 256 private s
 
 In two historical gateway encounters during active moving longitudinal operation, 209 of 280 range samples had fresh, empty lists. Just 44 had a corridor candidate. None had an eligible recorded model prediction. Outside active operation, all 3,386 paired standstill range samples in those drives were empty, including 3,279 with a vision prediction. These observations cannot establish a harness effect or reliable stopping and following.
 
-The next investigation is to explain the missing targets using independently identified objects and comparable gateway recordings with factory ACC. Check stationary targets, moving targets, cut-ins, obstruction and reporting status. Keep the lists out of radar fusion, planning and actuation.
+See the [coverage analysis](COVERAGE.md) for time-matched images, motion estimates and the limits of the saved data. Keep the lists out of radar fusion, planning and actuation.

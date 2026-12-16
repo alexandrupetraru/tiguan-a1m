@@ -13,7 +13,7 @@ from openpilot.a1m.object_shadow import Sample, Shadow, Vision
 from openpilot.cereal import log
 
 
-def events(path, bus, stats):
+def events(path, bus, stats, observe=None):
   # Different services can be logged out of timestamp order. Keep only the relevant fields
   # for one segment and process ACC after all other messages with the same timestamp.
   with path.open("rb") as f, zstandard.ZstdDecompressor().stream_reader(f) as stream:
@@ -31,6 +31,8 @@ def events(path, bus, stats):
       stats["partial_segments"] += 1
       return
     kind, now = e.which(), e.logMonoTime
+    if observe is not None:
+      observe(e)
     if kind == "can":
       if first is None:
         first = now
@@ -56,10 +58,10 @@ def events(path, bus, stats):
         yield now - first, "model", Vision.from_model(e.modelV2) if e.valid else None
 
 
-def replay(path: Path, harness: str, samples: list[Sample] | None = None) -> Shadow:
+def replay(path: Path, harness: str, samples: list[Sample] | None = None, observe=None) -> Shadow:
   shadow = Shadow(harness)
   decoder = shadow.decoder
-  timeline = sorted(events(path, decoder.bus, shadow.stats), key=lambda row: (row[0], row[1] == "acc"))
+  timeline = sorted(events(path, decoder.bus, shadow.stats, observe), key=lambda row: (row[0], row[1] == "acc"))
   last_acc = None
   for now, kind, value in timeline:
     if kind == "state":

@@ -7,7 +7,7 @@ This is a research fork from comma v1.0, with active Tiguan controls blocked. Th
 | Area | Result | Evidence and limits |
 | --- | --- | --- |
 | Host build | PASS | Apple Silicon, Python 3.12, frozen environment, scons -j4. No AGNOS build or flash. |
-| Host checks | PASS | 115 tests, one skipped. Includes integration, upstream controls, navigation, translations and params. The macOS replay harness uses a temporary params directory and one shutdown signal to avoid racing a second signal against process exit. |
+| Host checks | PASS | 119 tests, one skipped. Includes integration, upstream controls, navigation, translations and params. The macOS replay harness uses a temporary params directory and one shutdown signal to avoid racing a second signal against process exit. |
 | Jetlink | PASS on CPU | 742 passed, one skipped, 201 subtests passed. Used CPU Clang since the default backend could not load LLVM. Real USB, iOS, GPU, power and sustained timing remain untested. |
 | opendbc | PASS on host | Twelve Volkswagen tests. Firmware and interface modules ran 271 tests with 147 skips. Upstream safety suite ran 3,982 tests with 402 skips per configuration and passed its coverage check. It contains no active Tiguan safety implementation. |
 | 3X visuals | PARTIAL | Synthetic 2160 × 1080 host render of home, A1M settings and instruments. The host emitted D-Bus Wi-Fi and missing font glyph warnings. No device frame-rate, road-video, touch or full alert review. |
@@ -25,6 +25,8 @@ Jetlink remains off by default. A1M settings select USB or iPhone/iPad and optio
 The 3X UI keeps the existing speed display, alert renderer and camera preview. It adds release driver monitoring graphics, steering wheel, longitudinal indicator, confidence and torque widgets, offroad card fade, a passive badge, tizi night dimming and Romanian translations. Instruments that indicate active control stay hidden in passive mode. The optional right-side navigation panel defaults off. On tizi the switch requires a configured Mapbox token. The display also requires a destination, fresh GPS and a live valid instruction. Upstream navd handles routing. Provider acceptance and actual coverage have not been verified. This is not a new destination-entry service. Never commit tokens.
 
 ## Private replay
+
+[Coverage analysis](COVERAGE.md) checks data delivery, stopped scenes, motion estimates and the availability of video for a fresh v1.0 replay. The recorded object lists can be empty in front of a visible stationary car on either harness.
 
 [Object list diagnostics](OBJECTS.md) add an opt-in, offline decoder and HTML viewer for both receive layouts. The new comparison uses recorded model predictions and factory range samples, independently of the earlier planner experiments below. The object lists lack dependable coverage of stopped and distant targets. They remain disconnected from the driving stack.
 
