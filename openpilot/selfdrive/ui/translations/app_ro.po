@@ -802,3 +802,59 @@ msgstr[2] "acum {} de minute"
 msgid "✓ SUBSCRIBED"
 msgstr "✓ ABONAT"
 
+
+#: openpilot/a1m/ui/settings.py
+msgid "Off"
+msgstr "Oprit"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Unavailable"
+msgstr "Indisponibil"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Ready"
+msgstr "Gata"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Waiting"
+msgstr "În așteptare"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Auto"
+msgstr "Auto"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Camera"
+msgstr "Cameră"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Charge phone"
+msgstr "Încarcă telefonul"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Link status"
+msgstr "Starea conexiunii"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Passive only"
+msgstr "Doar monitorizare"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Tiguan harness"
+msgstr "Cablaj Tiguan"
+
+#: openpilot/a1m/ui/settings.py
+msgid "External inference in passive mode. USB and iOS turn off ADB."
+msgstr "Procesare externă în modul pasiv. USB și iOS dezactivează ADB."
+
+#: openpilot/a1m/ui/settings.py
+msgid "Receive only. Takes effect at next start."
+msgstr "Doar recepție. Se aplică la următoarea pornire."
+
+#: openpilot/a1m/ui/settings.py
+msgid "Navigation (alpha)"
+msgstr "Navigație (alfa)"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Requires Mapbox credentials and GPS. Routing shares your location and destination with Mapbox."
+msgstr "Necesită acces la Mapbox și GPS. Calcularea rutei transmite poziția și destinația către Mapbox."

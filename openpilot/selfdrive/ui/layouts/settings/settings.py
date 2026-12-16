@@ -1,3 +1,4 @@
+from openpilot.a1m.ui.settings import A1mLayout
 import raylib_nb as rl
 from dataclasses import dataclass, field
 from enum import IntEnum
@@ -37,6 +38,7 @@ class PanelType(IntEnum):
   SOFTWARE = 3
   FIREHOSE = 4
   DEVELOPER = 5
+  A1M = 6
 
 
 @dataclass
@@ -61,6 +63,7 @@ class SettingsLayout(Widget):
       PanelType.TOGGLES: PanelInfo(tr_noop("Toggles"), TogglesLayout()),
       PanelType.SOFTWARE: PanelInfo(tr_noop("Software"), SoftwareLayout()),
       PanelType.FIREHOSE: PanelInfo(tr_noop("Firehose"), FirehoseLayout()),
+      PanelType.A1M: PanelInfo("A1M", A1mLayout()),
       PanelType.DEVELOPER: PanelInfo(tr_noop("Developer"), DeveloperLayout()),
     }
 

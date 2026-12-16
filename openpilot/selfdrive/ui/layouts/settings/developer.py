@@ -1,3 +1,4 @@
+from openpilot.a1m import jetlink_adapter
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.widgets.ssh_key import ssh_key_item
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -40,7 +41,7 @@ class DeveloperLayout(Widget):
       description=lambda: tr(DESCRIPTIONS["enable_adb"]),
       initial_state=self._params.get_bool("AdbEnabled"),
       callback=self._on_enable_adb,
-      enabled=ui_state.is_offroad,
+      enabled=lambda: ui_state.is_offroad() and not jetlink_adapter.link_holds_port(),
     )
 
     # SSH enable toggle + SSH key management

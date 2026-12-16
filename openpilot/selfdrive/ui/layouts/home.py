@@ -2,6 +2,7 @@ import time
 import raylib_nb as rl
 from enum import IntEnum
 from openpilot.common.params import Params
+from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.widgets.offroad_alerts import UpdateAlert, OffroadAlert
 from openpilot.selfdrive.ui.widgets.prime import PrimeWidget
 from openpilot.selfdrive.ui.widgets.setup import SetupWidget
@@ -37,6 +38,9 @@ class HomeLayout(Widget):
 
     self.current_state = HomeLayoutState.HOME
     self.last_refresh = 0
+    self._last_ignition = False
+    self._off_time = float("-inf")
+    self._wake = float("-inf")
 
     self.update_available = False
     self.alert_count = 0
@@ -83,11 +87,22 @@ class HomeLayout(Widget):
       self._refresh()
       self.last_refresh = current_time
 
+    if self._last_ignition != ui_state.ignition:
+      self._last_ignition = ui_state.ignition
+      if not ui_state.ignition:
+        self._off_time = current_time
+      elif current_time - self._off_time > 3600:
+        self._wake = current_time
     self._render_header()
 
     # Render content based on current state
     if self.current_state == HomeLayoutState.HOME:
       self._render_home_content()
+      if not self.alert_count and not self.update_available and self._notification_image is None:
+        for i, card in enumerate((self.left_column_rect, self.right_column_rect)):
+          alpha = max(0., min(1., 1 - (current_time - self._wake - .06 * i) / .32))
+          if alpha:
+            rl.draw_rectangle_rec(card, rl.Color(0, 0, 0, int(255 * alpha)))
     elif self.current_state == HomeLayoutState.UPDATE:
       self._render_update_view()
     elif self.current_state == HomeLayoutState.ALERTS:
@@ -160,6 +175,14 @@ class HomeLayout(Widget):
       text_x = self.alert_notif_rect.x + (self.alert_notif_rect.width - text_size.x) // 2
       text_y = self.alert_notif_rect.y + (self.alert_notif_rect.height - text_size.y) // 2
       rl.draw_text_ex(font, alert_text, rl.Vector2(int(text_x), int(text_y)), HEAD_BUTTON_FONT_SIZE, 0, rl.WHITE)
+
+    if not self.update_available and not self.alert_count and self.header_rect.width > 1100:
+      title = "A1M  ·  " + tr("Passive only")
+      if measure_text_cached(font, self._version_text, 48).x + 510 < self.header_rect.width:
+        badge = rl.Rectangle(self.header_rect.x, self.header_rect.y + 5, 460, 70)
+        rl.draw_rectangle_rounded(badge, 1., 18, rl.Color(52, 60, 67, 255))
+        gui_label(badge, title, 36, rl.WHITE, alignment=TextAlignment.CENTER)
+        version_text_width -= 480
 
     # Version text (right aligned)
     if self.update_available or self.alert_count > 0:
