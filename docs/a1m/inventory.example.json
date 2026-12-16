@@ -1,0 +1,16 @@
+{
+  "device": "tizi",
+  "panda": "tres",
+  "agnos": "20.6",
+  "road_sensor": "ox03c10",
+  "camera_timing": null,
+  "driver_monitoring": null,
+  "usb_roles": null,
+  "power": null,
+  "thermal": null,
+  "gps": null,
+  "ignition": null,
+  "can_fd": null,
+  "panda_compatibility": null,
+  "recovery_test": null
+}

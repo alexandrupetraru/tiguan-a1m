@@ -1,3 +1,11 @@
+# Tiguan A1M development fork
+
+**Offline research only. Do not install on a device or use for driving.** Hardware launch is blocked. The Tiguan Mk3 receive profile cannot transmit control messages. This fork has no validated steering, longitudinal or AutoSpeed support for the Tiguan.
+
+See the [implementation results and replay evidence](docs/a1m/PROGRESS.md), [development contract](docs/a1m/IMPLEMENTATION_PLAN.md) and [recovery notes](docs/a1m/RECOVERY.md). The upstream README follows and describes comma software.
+
+---
+
 <div align="center" style="text-align: center;">
 
 <h1>openpilot</h1>

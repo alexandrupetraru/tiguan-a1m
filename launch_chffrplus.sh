@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 
+# Block hardware launch before the AGNOS updater or any other device writes.
+if [ -e /AGNOS ]; then
+  echo "Tiguan A1M development build. Device launch is disabled." >&2
+  exit 78
+fi
+
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null && pwd )"
 
 source "$DIR/launch_env.sh"
