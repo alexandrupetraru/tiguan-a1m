@@ -4,7 +4,10 @@ import platform
 
 from opendbc.car.structs import car
 from openpilot.common.params import Params
-from openpilot.common.hardware import PC, COMMA_HARDWARE
+from openpilot.common.hardware import PC, COMMA_HARDWARE, HARDWARE
+from openpilot.a1m import jetlink_adapter
+from openpilot.a1m.integration.settings import navigation_capable
+from openpilot.a1m.integration.owner import RestartingPythonProcess
 from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
@@ -56,6 +59,8 @@ def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started
 
 def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
+  if not PC and HARDWARE.get_device_type() == "tizi":
+    return started and navigation_capable() and params.get_bool("A1mNavigation")
   return started and params.get_bool("NavigationEnabled")
 
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
@@ -71,6 +76,7 @@ def and_(*fns):
   return lambda *args: operator.and_(*(fn(*args) for fn in fns))
 
 procs = [
+  RestartingPythonProcess(jetlink_adapter.OWNER, "openpilot.a1m.jetlink_adapter", jetlink_adapter.should_run),
   DaemonProcess("manage_athenad", "openpilot.system.athena.manage_athenad", "AthenadPid", always_run),
 
   NativeProcess("loggerd", "openpilot/system/loggerd", ["./loggerd"], logging),
