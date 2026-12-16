@@ -1,0 +1,82 @@
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+from jetlink.openpilot.testing import check_adapter, check_fallback, check_seam
+from openpilot.a1m import jetlink_adapter as link
+from openpilot.a1m.device.preflight import blockers, CHECKS, REQUIRED_AGNOS
+from openpilot.a1m.integration.settings import navigation_capable, set_link
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+class TestA1M(unittest.TestCase):
+  def test_seam(self):
+    self.assertFalse(check_adapter(link))
+    self.assertFalse(check_fallback(link._Off(), link.HOOK_NAMES))
+    self.assertFalse(check_seam(ROOT / "openpilot/selfdrive/modeld/modeld.py"))
+    self.assertIsNone(link.adapter().camera_clients())
+
+  def test_port(self):
+    with TemporaryDirectory() as d, patch.object(link, "_params_dir", return_value=Path(d)):
+      self.assertEqual(link.link_mode(), "off")
+      for index, mode in enumerate(link.MODES):
+        (Path(d) / link.KEYS.link).write_text(str(index))
+        self.assertEqual(link.link_mode(), mode)
+        self.assertEqual(link.link_holds_port(), index in (1, 2))
+        self.assertEqual(link.charge_phone_applies(), index == 2)
+      for invalid in ("-1", "5", "", "usb"):
+        (Path(d) / link.KEYS.link).write_text(invalid)
+        self.assertFalse(link.link_on())
+
+  def test_offroad_only(self):
+    p = Mock()
+    p.get_bool.return_value = False
+    self.assertFalse(set_link(p, 1))
+    p.get_bool.return_value = True
+    self.assertFalse(set_link(p, 3))
+    p.put.assert_not_called()
+    self.assertTrue(set_link(p, 2))
+    p.put_bool.assert_called_once_with("AdbEnabled", False, block=True)
+    p.put.assert_called_once_with("JetlinkLink", 2, block=True)
+
+  def test_reset_both_halves(self):
+    from tinygrad import Tensor
+    small = SimpleNamespace(input_queues={'memory': Tensor.ones(8).contiguous().realize()},
+                            outputs={'next_memory': Tensor.ones(8).contiguous().realize()},
+                            packed_input=np.ones(10), state_pairs={'memory': 'next_memory'})
+    reset = link.adapter().small_reset(small)
+    for _ in range(2):
+      a, b = small.input_queues['memory'], small.outputs['next_memory']
+      a.assign(1).realize()
+      b.assign(2).realize()
+      small.packed_input.fill(1.)
+      reset()
+      self.assertFalse(np.any(a.numpy()) or np.any(b.numpy()) or np.any(small.packed_input))
+      small.input_queues['memory'], small.outputs['next_memory'] = b, a
+
+  def test_fallback(self):
+    small, joined = Mock(), Mock()
+    with patch.object(link, "_cloudlog"):
+      result = link.small_takes_over(joined, small, {}, {}, {})
+    small.a1m_reset.assert_called_once()
+    self.assertIs(result, small.run.return_value)
+
+  def test_nav_gate(self):
+    with patch.dict(os.environ, {"MAPBOX_TOKEN": ""}):
+      self.assertFalse(navigation_capable())
+    with patch.dict(os.environ, {"MAPBOX_TOKEN": "fixture"}):
+      self.assertTrue(navigation_capable())
+
+  def test_deployment_block(self):
+    inventory = dict.fromkeys(CHECKS, True)
+    inventory.update(device="tizi", road_sensor="ox03c10", panda="tres", agnos=REQUIRED_AGNOS)
+    self.assertEqual(len(blockers(inventory)), 1)
+    inventory['agnos'] = "20.6"
+    self.assertEqual(len(blockers(inventory)), 2)
+    script = (ROOT / 'launch_chffrplus.sh').read_text()
+    self.assertLess(script.index('exit 78'), script.index('source "$DIR/launch_env.sh"'))
