@@ -254,8 +254,8 @@ class ProcessContainer:
 
   def stop(self):
     with self.prefix:
-      self.process.signal(signal.SIGKILL)
-      self.process.stop()
+      # Signal once. Sending SIGINT after SIGKILL races process reaping on macOS.
+      self.process.stop(sig=signal.SIGKILL)
       assert self.rc is not None
       self.rc.close_context()
       self.prefix.clean_dirs()
