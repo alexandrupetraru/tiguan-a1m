@@ -2,14 +2,14 @@
 
 ## Scope and reproducibility
 
-This is a research fork from comma v1.0, with active Tiguan controls blocked. The reference branch is upstream-v1.0 at 8773a6b3f7a92479638e2e97829a10d067f61e27. The separate vehicle branch is [tiguan-a1m-v1.0](https://github.com/alexandrupetraru/opendbc/tree/tiguan-a1m-v1.0) at e058cc9bef25aa0d857bc928ae15ec2f128779b7. Jetlink v0.11.0 is pinned at 2a7b0bac4e38672a962ccd1644d4932ef8b732ee. Panda remains at the upstream pin. The previous working source was tiguan-mk3-jetlink-merge at 5fe3d9b6df, with opendbc 9c709c1c. It was not changed.
+This is a research fork from comma v1.0, with active Tiguan controls blocked. The reference branch is upstream-v1.0 at 8773a6b3f7a92479638e2e97829a10d067f61e27. The separate vehicle branch is [tiguan-a1m-v1.0](https://github.com/alexandrupetraru/opendbc/tree/tiguan-a1m-v1.0) at 290682fb85357b32c9558f0d820278062b0d5105. Jetlink v0.11.0 is pinned at 2a7b0bac4e38672a962ccd1644d4932ef8b732ee. Panda remains at the upstream pin. The previous working source was tiguan-mk3-jetlink-merge at 5fe3d9b6df, with opendbc 9c709c1c. It was not changed.
 
 | Area | Result | Evidence and limits |
 | --- | --- | --- |
 | Host build | PASS | Apple Silicon, Python 3.12, frozen environment, scons -j4. No AGNOS build or flash. |
-| Host checks | PASS | 112 tests, one skipped. Includes integration, upstream controls, navigation, translations and params. The macOS replay harness uses a temporary params directory and one shutdown signal to avoid racing a second signal against process exit. |
+| Host checks | PASS | 115 tests, one skipped. Includes integration, upstream controls, navigation, translations and params. The macOS replay harness uses a temporary params directory and one shutdown signal to avoid racing a second signal against process exit. |
 | Jetlink | PASS on CPU | 742 passed, one skipped, 201 subtests passed. Used CPU Clang since the default backend could not load LLVM. Real USB, iOS, GPU, power and sustained timing remain untested. |
-| opendbc | PASS on host | Eight Volkswagen tests. Firmware and interface modules ran 271 tests with 147 skips. Upstream safety suite ran 3,982 tests with 402 skips per configuration and passed its coverage check. It contains no active Tiguan safety implementation. |
+| opendbc | PASS on host | Twelve Volkswagen tests. Firmware and interface modules ran 271 tests with 147 skips. Upstream safety suite ran 3,982 tests with 402 skips per configuration and passed its coverage check. It contains no active Tiguan safety implementation. |
 | 3X visuals | PARTIAL | Synthetic 2160 × 1080 host render of home, A1M settings and instruments. The host emitted D-Bus Wi-Fi and missing font glyph warnings. No device frame-rate, road-video, touch or full alert review. |
 | Native actuation | BLOCKED | No steering or longitudinal commands. No panda policy changes. Radar association, independent safety validation and hardware tests are outstanding. |
 | Device | BLOCKED | Earlier A1M evidence points to tizi, tres, ox03c10 and AGNOS 20.6. Release launch_env.sh expects 20.8. No live reading or upgrade attempted. See [recovery](RECOVERY.md). |
@@ -25,6 +25,8 @@ Jetlink remains off by default. A1M settings select USB or iPhone/iPad and optio
 The 3X UI keeps the existing speed display, alert renderer and camera preview. It adds release driver monitoring graphics, steering wheel, longitudinal indicator, confidence and torque widgets, offroad card fade, a passive badge, tizi night dimming and Romanian translations. Instruments that indicate active control stay hidden in passive mode. The optional right-side navigation panel defaults off. On tizi the switch requires a configured Mapbox token. The display also requires a destination, fresh GPS and a live valid instruction. Upstream navd handles routing. Provider acceptance and actual coverage have not been verified. This is not a new destination-entry service. Never commit tokens.
 
 ## Private replay
+
+[Object list diagnostics](OBJECTS.md) add an opt-in, offline decoder and HTML viewer for both receive layouts. The new comparison uses recorded model predictions and factory range samples, independently of the earlier planner experiments below. The object lists lack dependable coverage of stopped and distant targets. They remain disconnected from the driving stack.
 
 The decoder replay forces the research platform from the known dataset, without assuming live identification succeeds. Inputs were 256 compressed rlog segments. Two ended with incomplete messages. Readable prefixes were retained. CAN was batched into roughly 50 ms samples with per-segment initialization. Counts include startup. The automatic receive bus is selected once, from the first second. No output frames were returned by the passive controller. These are software observations only.
 

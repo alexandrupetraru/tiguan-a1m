@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Tiguan · __HARNESS__ object replay</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0d141d;color:#eef3f8;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1120px,96%);margin:28px auto}h1{font-size:clamp(23px,3vw,34px);letter-spacing:-.03em;line-height:1.2;margin:5px 0 12px}
+h2{font-size:17px;margin:0}p{margin:8px 0;color:#afbfce}small,label{color:#bacbd8}.kicker{color:#70e1d7;letter-spacing:.14em;font-size:12px;font-weight:650}
+.row,.legend,header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}
+article,.stats{margin:16px 0;background:#141f2b;border:1px solid #293849;border-radius:14px;padding:17px 20px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.stats b{display:block;font-size:21px;font-weight:550}
+button,select{background:#263647;border:1px solid #3c5269;color:inherit;font:inherit;border-radius:8px;padding:6px 12px;cursor:pointer}
+button:hover{background:#344959}button:disabled{opacity:.5;cursor:default}#play{background:#80e5d9;color:#0b2731;min-width:76px;font-weight:600}
+input[type=range]{accent-color:#80e5d9;flex:1;min-width:140px}#time{min-width:67px}canvas{display:block;width:100%;height:280px;cursor:crosshair;touch-action:none}
+.legend{font-size:13px;gap:16px;margin:6px 0}.a{color:#60e2da}.b{color:#c6a5ff}.acc{color:#ffc072}.dim{color:#a7bacd}
+.scroll{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;margin-top:8px;font-size:14px}
+th,td{text-align:right;border-top:1px solid #29394b;padding:8px 7px}th{font-weight:500;color:#afbfce}td:first-child,th:first-child{text-align:left}
+#detail{font-size:14px}#empty{text-align:center;padding:10px}footer{font-size:13px;color:#a7bacd}
+@media(max-width:690px){main{margin:14px auto}.stats{grid-template-columns:1fr 1fr}.stats b{font-size:17px}article,.stats{padding:12px}.row{gap:6px}}
+</style>
+<main>
+<header><div><div class="kicker">TIGUAN MK3 &nbsp; / &nbsp; __HARNESS__ &nbsp; / &nbsp; OFFLINE</div>
+<h1>Object lists and factory ACC</h1></div><button id="gap">Next empty pair with range →</button></header>
+<p id="coverage"></p>
+<article>
+<header><div class="row"><h2>Position over time</h2><button id="zoom">Full segment</button></div><label>Object position &nbsp;<select id="point"><option value="5">Reported point</option><option value="7">Estimated center</option></select></label></header>
+<div class="legend"><span class="a">● List A</span><span class="b">● List B</span><span>● Recorded vision</span>
+<span class="acc">● ACC × 0.20 hypothesis</span><span class="dim">● ACC × 0.17 DBC</span></div>
+<canvas id="chart" aria-label="Forward and lateral positions in meters against elapsed seconds"></canvas>
+<div class="row"><button id="play">Play</button><button id="prev" aria-label="Previous sample">‹</button><button id="next" aria-label="Next sample">›</button>
+<input type="range" min="0" value="0" id="scrub" aria-label="Replay sample"><b id="time"></b></div>
+</article>
+<section class="stats">
+<div><small>List reception</small><b id="pair"></b></div><div><small>ACC at 0.20 / 0.17</small><b id="range" class="acc"></b></div>
+<div><small>Vision distance</small><b id="vision"></b></div><div><small>Tiguan speed</small><b id="speed"></b></div>
+</section>
+<article><header><h2>Reported objects</h2><small id="status"></small></header>
+<div class="scroll"><table><thead><tr><th>List · ID / run</th><th>Age</th><th>Ref</th><th>Point x, y</th><th>Center x, y</th>
+<th>vₓ, vᵧ</th><th>Length × width</th><th>Heading</th></tr></thead><tbody id="rows"></tbody></table></div>
+<p id="empty"></p><p id="detail"></p></article>
+<footer>Distances in meters, speeds in m/s and age in cycles. Positive y appears to point left. The lateral plot shows ±8 m.
+The forward plot excludes points behind the origin. An empty pair has ten received frames and no occupied slots. Lists can overlap, and neither indicates which object ACC follows.
+Vision shows the first recorded prediction when its probability exceeds 50%. Recording playback only. No vehicle connection.</footer>
+</main>
+<script>
+"use strict";
+const samples=__SAMPLES__;
+const el=id=>document.getElementById(id), chart=el("chart"), ctx=chart.getContext("2d");
+const fmt=n=>n.toFixed(1), flag=s=>s.code!==null && s.tracks?.length===0;
+const ranges=samples.filter(s=>s.code!==null && s.tracks!==null), gaps=samples.filter(flag);
+const starts=samples.flatMap((s,i)=>flag(s)&&(!i||!flag(samples[i-1]))?[i]:[]);
+el("gap").disabled=!starts.length;
+el("coverage").textContent=ranges.length ?
+  gaps.length+" of "+ranges.length+" ACC ranges with fresh lists had no reported objects in this segment." :
+  "No factory range and fresh list pair occurred together in this segment.";
+const end=Math.max(.1,samples.at(-1).t), left=49, right=16;
+let index=samples.findIndex(s=>s.active && s.code && s.tracks?.length);
+if(index<0) index=Math.max(0,samples.findIndex(s=>s.tracks?.length));
+let timer=null, width=0, layer=document.createElement("canvas");
+const focusStart=ranges.length ? Math.max(0,Math.floor(ranges[0].t-1)):0;
+const focusEnd=ranges.length ? Math.min(end,Math.ceil(ranges.at(-1).t+1)):end;
+let focused=(focusEnd-focusStart)<end*.75;
+el("zoom").hidden=!focused;
+let start=0, span=end;
+const tx=t=>left+(width-left-right)*(t-start)/span;
+function graph(){
+  start=focused?focusStart:0;
+  span=focused?focusEnd-start:end;
+  el("zoom").textContent=focused?"Full segment":"Focus on ACC";
+  const visible=samples.filter(s=>s.t>=start && s.t<=start+span);
+  el("scrub").min=samples.indexOf(visible[0]);
+  el("scrub").max=samples.indexOf(visible.at(-1));
+  const ratio=window.devicePixelRatio || 1;
+  width=chart.clientWidth;
+  layer.width=chart.width=width*ratio;layer.height=chart.height=280*ratio;
+  const c=layer.getContext("2d");c.scale(ratio,ratio);c.font="12px system-ui";c.fillStyle="#a7bacd";
+  const pos=Number(el("point").value);
+  let max=40;
+  for(const s of visible) max=Math.max(max,s.code*.2,s.vision?.[0]||0,...(s.tracks||[]).map(r=>r[pos]));
+  max=Math.ceil(max/40)*40;
+  const fy=y=>144-122*y/max, ly=y=>211-y*4.5;
+  function grid(n,y){
+    c.fillStyle="#a7bacd";c.textAlign="right";c.fillText(n,left-8,y+4);
+    c.fillStyle="#304153";c.fillRect(left,y,width-left-right,1);
+  }
+  for(let n=0;n<=4;n++)grid(n*max/4,fy(n*max/4));
+  for(let n of [-8,0,8])grid(n,ly(n));
+  c.textAlign="left";c.fillStyle="#bacbd8";c.fillText("Forward · m",left,12);c.fillText("Lateral · m",left,166);
+  c.textAlign="center";
+  const tick=[1,2,5,10,15,20,30,60].find(n=>span/n<(width-left-right)/55)||60;
+  for(let t=start;t<=start+span;t+=tick)c.fillText(t+" s",tx(t),271);
+  for(const s of visible){
+    const x=tx(s.t);
+    function dot(a,b,color,size){
+      c.fillStyle=color;
+      if(a>=0)c.fillRect(x-size/2,fy(a)-size/2,size,size);
+      if(b!==null&&Math.abs(b)<=8)c.fillRect(x-size/2,ly(b)-size/2,size,size);
+    }
+    if(s.code){dot(s.code*.17,null,"#91a7bc",2);dot(s.code*.20,null,"#ffc072",3)}
+    if(s.vision)dot(s.vision[0],s.vision[1],"#ffffff",3);
+    for(const r of s.tracks||[])dot(r[pos],r[pos+1],r[0]==="A"?"#60e2da":"#c6a5ff",2.5);
+  }
+  show(index);
+}
+function show(i){
+  index=Math.max(0,Math.min(samples.length-1,i));
+  const s=samples[index], list=s.tracks;
+  if(focused && (s.t<start || s.t>start+span)){focused=false;graph();return}
+  el("scrub").value=index;el("time").textContent=s.t.toFixed(2)+" s";
+  ctx.clearRect(0,0,chart.width,chart.height);ctx.drawImage(layer,0,0);
+  ctx.fillStyle="#ffffffad";ctx.fillRect(tx(s.t)*chart.width/width,0,2,chart.height-25);
+  el("pair").textContent=list===null?"Unavailable":list.length?list.length+(list.length===1?" record":" records"):"Both empty";
+  el("range").textContent=s.code?fmt(s.code*.20)+" / "+fmt(s.code*.17)+" m":"—";
+  el("vision").textContent=s.vision?fmt(s.vision[0])+" m":"—";
+  el("speed").textContent=s.speed===null?"—":fmt(s.speed*3.6)+" km/h";
+  el("status").textContent=(s.age===null?"No fresh pair":"Pair age "+s.age+" ms")+(s.active?"  ·  Recorded longActive":"");
+  el("rows").replaceChildren();
+  for(const [bank,id,run,ref,age,x,y,cx,cy,vx,vy,l,w,h] of list||[]){
+    const tr=el("rows").insertRow();
+    for(const v of [bank+" · "+id+" / "+run,age,ref,[x,y].map(fmt).join(", "),[cx,cy].map(fmt).join(", "),
+                    [vx,vy].map(fmt).join(", "),fmt(l)+" × "+fmt(w),fmt(h*180/Math.PI)+"°"])tr.insertCell().textContent=v;
+    tr.cells[0].className=bank.toLowerCase();
+  }
+  el("empty").hidden=!!list?.length;
+  el("empty").textContent=list===null?"A complete, recent pair is unavailable.":s.code?"ACC still reports a range while both lists are empty.":"Both received lists are empty.";
+  el("detail").textContent=s.vision?"Recorded vision · y "+fmt(s.vision[1])+" m · relative speed "+fmt(s.vision[2])+" m/s · probability "+Math.round(s.vision[3]*100)+"%":"";
+}
+function stop(){clearTimeout(timer);timer=null;el("play").textContent="Play"}
+function jump(i){stop();show(i)}
+function step(){
+  if(index===samples.length-1){stop();return}
+  timer=setTimeout(()=>{show(index+1);step()},Math.max(1,(samples[index+1].t-samples[index].t)*1000));
+}
+el("play").onclick=()=>{if(timer!==null){stop();return}if(index===samples.length-1)show(0);el("play").textContent="Pause";step()};
+el("scrub").oninput=e=>jump(Number(e.target.value));
+el("prev").onclick=()=>jump(index-1);el("next").onclick=()=>jump(index+1);
+el("gap").onclick=()=>jump(starts.find(i=>i>index)??starts[0]);
+chart.onpointerdown=e=>{
+  const t=start+Math.min(1,Math.max(0,(e.offsetX-left)/(width-left-right)))*span;
+  const i=samples.findIndex(s=>s.t>=t);jump(i<0?samples.length-1:i);
+};
+el("zoom").onclick=()=>{
+  stop();
+  focused=!focused;
+  if(focused && (samples[index].t<focusStart||samples[index].t>focusEnd))index=samples.indexOf(ranges[0]);
+  graph();
+};
+el("point").onchange=graph;window.addEventListener("resize",graph);graph();
+</script>
+</html>

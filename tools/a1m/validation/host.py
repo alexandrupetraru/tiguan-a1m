@@ -10,6 +10,7 @@ if __name__ == "__main__":
     loader = unittest.defaultTestLoader
     tests = unittest.TestSuite([loader.discover("openpilot/selfdrive/controls/tests", top_level_dir="."),
                                 loader.loadTestsFromNames(["openpilot.a1m.tests.test_integration",
+                                                           "openpilot.a1m.tests.test_object_shadow",
                                                            "openpilot.selfdrive.navigation.tests.test_navigation",
                                                            "openpilot.selfdrive.ui.tests.test_translations",
                                                            "openpilot.common.tests.test_params"])])
