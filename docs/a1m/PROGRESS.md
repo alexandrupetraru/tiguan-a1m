@@ -45,6 +45,12 @@ A second replay ran two v1.0 MPCs on 22 historical aligned exports, one vision-o
 
 Gateway agreement totals about 1.55 seconds at 20 Hz. ACC_19 supplies cluster range without lateral position. Never assume a centered object, inject a radar-only lead or infer reliable braking from these counts. A gateway port still needs independent validation of lead identity, dropout, stopped targets, cut-ins, curves, driver override, factory assistance, degraded sensing, fault handling and vehicle safety on controlled equipment. Retain the output block until then.
 
+## Full gateway planner replay
+
+A separate run of python -m tools.a1m.replay.gateway over the 27 gateway rlogs used the v1.0 longitudinal planner twice, with vision leads and with range and relative speed substituted only when they agreed with a vision lead. Both used the same recorded model outputs, upstream vision lead decoding, zero roll, standard personality and a simulated 0.3 s actuator delay. A proxy for engagement required factory cruise enabled, a valid set speed and neither pedal pressed. It was never sent to any controller. Each segment starts fresh. This is a sensitivity test with recorded inputs, no re-inference, and no feedback from a physical car.
+
+Of 29,695 model messages, 22,119 passed the timing, validity and input shape checks. The remaining 7,576 were skipped. Of the 8,806 moving samples, only 23 met the association criteria. **Zero moving matches coincided with the engagement proxy.** Across all evaluated samples the two runs differed by over 0.2 m/s² on seven frames, with zero disagreements in predicted stop or collision warning flags. There is no useful evidence here for braking reliability during engagement. These numbers differ from the aligned-export test because the inputs, filter, time checks and simulation differ.
+
 ## Host commands
 
 Use a fresh development clone with recursive submodules and upstream LFS assets. Run from the repository root in the frozen Python environment, with pytest available for Jetlink.
