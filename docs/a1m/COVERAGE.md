@@ -49,6 +49,8 @@ The two gateway routes had 3,386 paired standstill samples with range codes 29â€
 
 ## What remains unvalidated
 
-The gateway recordings contain indices and thumbnails but no matching frame sequences for a new v1.0 inference pass. The model outputs in this report are historical. The archived low-resolution camera clips are from another drive. Reproducing the two-camera input needs the matching narrow and wide video streams, their frame indices, calibration and vehicle state for the same segments. Check actual frame counts, timestamp alignment and preceding context before running the pinned model.
+A [later gateway audit](LONGITUDINAL.md) includes paired video and additional cases with missing display ranges. The following limitations describe the original archive.
+
+The earlier gateway recordings in this coverage set contain indices and thumbnails but no matching frame sequences for a new v1.0 inference pass. The model outputs in this report are historical. The archived low-resolution camera clips are from another drive. Reproducing the two-camera input needs the matching narrow and wide video streams, their frame indices, calibration and vehicle state for the same segments. Check actual frame counts, timestamp alignment and preceding context before running the pinned model.
 
 The next useful evidence is synchronized ordinary driving with the gateway harness and factory ACC, including stationary and moving traffic under comparable conditions. The archived factory gateway drives lacked moving ego samples above 1 m/s. Keep timestamps for a range of scenes, including changes of lead and instances where a vehicle is near the road edge. Verify target identity against images independently of the CAN comparisons. No result here validates braking, following, steering or sensor integrity.

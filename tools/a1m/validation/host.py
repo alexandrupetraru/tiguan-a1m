@@ -12,6 +12,7 @@ if __name__ == "__main__":
                                 loader.loadTestsFromNames(["openpilot.a1m.tests.test_integration",
                                                            "openpilot.a1m.tests.test_object_shadow",
                                                            "openpilot.a1m.tests.test_object_coverage",
+                                                           "openpilot.a1m.tests.test_longitudinal_audit",
                                                            "openpilot.selfdrive.navigation.tests.test_navigation",
                                                            "openpilot.selfdrive.ui.tests.test_translations",
                                                            "openpilot.common.tests.test_params"])])
