@@ -46,6 +46,10 @@ The first `modelV2.leadsV3` prediction must be valid, finite and under 150 ms ol
 
 ## Validation and limit
 
+The [closing-speed audit](../../tools/a1m/replay/approach.py) uses eleven consecutive observations spanning at least 400 ms. It resets on missing data, reference or identity changes and irregular timing. It compares the slope of X with reported longitudinal velocity both directly and after subtracting ego speed. Subtracting ego speed fit better in 20,593 of 21,112 moving windows for A and 17,518 of 17,896 for B on one gateway drive. Even with that interpretation, 1,960 A and 1,487 B windows disagreed with the measured slope by over 1 m/s.
+
+For pairs with both residuals at most 1 m/s, both X values above 1 m, closing above 3 m/s, X separation at most 3 m and slopes within 1 m/s, 894 of 2,134 comparisons differed laterally by over 1.5 m. The counters include repeated samples and multiple pairings. They do not measure a false-positive rate or establish that both banks refer to one vehicle. This test never chooses a target.
+
 The streaming decoder reproduced the earlier batch analysis across 256 private segments including two readable prefixes. All 290,981 paired timestamps, 564,577 occupied records and 13,448 local ID runs agreed. The field comparison included both lists, slot changes and reference-point geometry. Both implementations derive from the same recordings. Agreement is a regression check, without independent ground truth.
 
 In two historical gateway encounters during active moving longitudinal operation, 209 of 280 range samples had fresh, empty lists. Just 44 had a corridor candidate. None had an eligible recorded model prediction. Outside active operation, all 3,386 paired standstill range samples in those drives were empty, including 3,279 with a vision prediction. These observations cannot establish a harness effect or reliable stopping and following.

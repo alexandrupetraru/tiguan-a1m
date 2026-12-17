@@ -57,5 +57,5 @@ class A1mLayout(Widget):
       elif info is None or info.reason:
         self.status = tr("Unavailable")
       else:
-        self.status = mode.upper() + " · " + (tr("Ready") if info.ready and info.present else tr("Waiting"))
+        self.status = mode.upper() + " - " + (tr("Ready") if info.ready and info.present else tr("Waiting"))
     self._scroller.render(rect)

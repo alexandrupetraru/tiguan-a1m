@@ -2,17 +2,17 @@
 
 ## Scope and reproducibility
 
-This is a research fork from comma v1.0, with active Tiguan controls blocked. The reference branch is upstream-v1.0 at 8773a6b3f7a92479638e2e97829a10d067f61e27. The separate vehicle branch is [tiguan-a1m-v1.0](https://github.com/alexandrupetraru/opendbc/tree/tiguan-a1m-v1.0) at 290682fb85357b32c9558f0d820278062b0d5105. Jetlink v0.11.0 is pinned at 2a7b0bac4e38672a962ccd1644d4932ef8b732ee. Panda remains at the upstream pin. The previous working source was tiguan-mk3-jetlink-merge at 5fe3d9b6df, with opendbc 9c709c1c. It was not changed.
+This is a research fork from comma v1.0, with active Tiguan controls blocked. The reference branch is upstream-v1.0 at 8773a6b3f7a92479638e2e97829a10d067f61e27. The separate vehicle branch is [tiguan-a1m-v1.0](https://github.com/alexandrupetraru/opendbc/tree/tiguan-a1m-v1.0) at d6058682997ba46ab462b9d9ecf58fae42564d01. Jetlink v0.11.0 is pinned at 2a7b0bac4e38672a962ccd1644d4932ef8b732ee. Panda remains at the upstream pin. The previous working source was tiguan-mk3-jetlink-merge at 5fe3d9b6df, with opendbc 9c709c1c. It was not changed.
 
 | Area | Result | Evidence and limits |
 | --- | --- | --- |
 | Host build | PASS | Apple Silicon, Python 3.12, frozen environment, scons -j4. No AGNOS build or flash. |
-| Host checks | PASS | 119 tests, one skipped. Includes integration, upstream controls, navigation, translations and params. The macOS replay harness uses a temporary params directory and one shutdown signal to avoid racing a second signal against process exit. |
+| Host checks | PASS | 132 tests, one skipped. Includes integration, upstream controls, navigation, translations and params. The macOS replay harness uses a temporary params directory and one shutdown signal to avoid racing a second signal against process exit. |
 | Jetlink | PASS on CPU | 742 passed, one skipped, 201 subtests passed. Used CPU Clang since the default backend could not load LLVM. Real USB, iOS, GPU, power and sustained timing remain untested. |
-| opendbc | PASS on host | Twelve Volkswagen tests. Firmware and interface modules ran 271 tests with 147 skips. Upstream safety suite ran 3,982 tests with 402 skips per configuration and passed its coverage check. It contains no active Tiguan safety implementation. |
-| 3X visuals | PARTIAL | Synthetic 2160 × 1080 host render of home, A1M settings and instruments. The host emitted D-Bus Wi-Fi and missing font glyph warnings. No device frame-rate, road-video, touch or full alert review. |
+| opendbc | PASS on host | 18 Volkswagen tests. Firmware and interface modules ran 271 tests with 147 skips. Upstream safety suite ran 3,982 tests with 402 skips per configuration and passed its coverage check. It contains no active Tiguan safety implementation. |
+| 3X visuals | PARTIAL | 2160 × 1080 host renders of home, A1M settings, passive driving and a simulated alert. An optional private road still tests contrast. Speed and alerts are simulated. The host emitted D-Bus Wi-Fi and missing font glyph warnings. No device frame-rate, road-video, touch or full alert review. |
 | Native actuation | BLOCKED | No steering or longitudinal commands. No panda policy changes. Radar association, independent safety validation and hardware tests are outstanding. |
-| Device | BLOCKED | Earlier A1M evidence points to tizi, tres, ox03c10 and AGNOS 20.6. Release launch_env.sh expects 20.8. No live reading or upgrade attempted. See [recovery](RECOVERY.md). |
+| Device | BLOCKED | A1M recordings confirm tizi, tres, ox03c10 and AGNOS 20.6 on the old build. Release launch_env.sh expects 20.8. No OS upgrade or v1.0 launch on hardware. See [recovery](RECOVERY.md). |
 
 ## What runs
 
@@ -24,13 +24,25 @@ Jetlink remains off by default. A1M settings select USB or iPhone/iPad and optio
 
 The 3X UI keeps the existing speed display, alert renderer and camera preview. It adds release driver monitoring graphics, steering wheel, longitudinal indicator, confidence and torque widgets, offroad card fade, a passive badge, tizi night dimming and Romanian translations. Instruments that indicate active control stay hidden in passive mode. The optional right-side navigation panel defaults off. On tizi the switch requires a configured Mapbox token. The display also requires a destination, fresh GPS and a live valid instruction. Upstream navd handles routing. Provider acceptance and actual coverage have not been verified. This is not a new destination-entry service. Never commit tokens.
 
+## Road-test readiness
+
+At this v1.0 pin the ID.4 Gen 2 gateway profile uses the MEB safety policy, steering, native longitudinal control and automatic resume. Its [distance reader](../../opendbc_repo/opendbc/car/volkswagen/radar_interface.py) consumes camera-published filtered tracks for up to two objects per lane. The camera harness profile is dashcam-only. None of those control permissions transfer to a Tiguan through a shared firmware part number. Both Tiguan layouts remain passive.
+
+[Factory ACC and hold replay](LONGITUDINAL.md) now checks faults on both status sources and compares startup with and without the old Alpha mode. A separate [closing-speed check](OBJECTS.md) found material differences in lateral position. Do not feed the candidate object lists into controls.
+
+The passive controller returning no messages is only one part of startup. Upstream [vehicle identification](../../opendbc_repo/opendbc/car/car_helpers.py) can issue diagnostic requests during [ELM327 mode](../../openpilot/selfdrive/pandad/panda_safety.cc) before final noOutput configuration. All five gateway recordings showed high interrupt rates in that initial mode, on both software and factory ACC. Bench validation must include startup and relay transitions. Do not infer bus silence from a controller-only replay.
+
+1. Complete [recovery and compatibility checks](RECOVERY.md) off the vehicle. Resolve the 20.6 and 20.8 mismatch without an implicit updater or flash. Verify the actual firmware, power, camera synchronization, touch, alerts, audio, thermal behavior, shutdown and Jetlink fallback with a recoverable bench setup.
+2. Before any passive drive, independently verify diagnostic startup traffic, CAN health, physical harness transparency, stock ACC, FCW and AEB. Preserve vehicle fault history. Require separate authorization for device changes. Limit a first recording to passive observation with no control outputs.
+3. Before any active test, establish target identity and timing with independent evidence, resolve hold and release and fault handling, implement and independently validate a Tiguan-specific safety policy and controller on a bench. Active testing would start at a closed facility under qualified supervision.
+
 ## Private replay
 
 [Coverage analysis](COVERAGE.md) checks data delivery, stopped scenes, motion estimates and the availability of video for a fresh v1.0 replay. The recorded object lists can be empty in front of a visible stationary car on either harness.
 
 [Object list diagnostics](OBJECTS.md) add an opt-in, offline decoder and HTML viewer for both receive layouts. The new comparison uses recorded model predictions and factory range samples, independently of the earlier planner experiments below. The object lists lack dependable coverage of stopped and distant targets. They remain disconnected from the driving stack.
 
-The decoder replay forces the research platform from the known dataset, without assuming live identification succeeds. Inputs were 256 compressed rlog segments. Two ended with incomplete messages. Readable prefixes were retained. CAN was batched into roughly 50 ms samples with per-segment initialization. Counts include startup. The automatic receive bus is selected once, from the first second. No output frames were returned by the passive controller. These are software observations only.
+The following historical baseline predates the independent fault and hold reader. The decoder replay forces the research platform from the known dataset, without assuming live identification succeeds. Inputs were 256 compressed rlog segments. Two ended with incomplete messages. Readable prefixes were retained. CAN was batched into roughly 50 ms samples with per-segment initialization. Counts include startup. The automatic receive bus is selected once, from the first second. No output frames were returned by the passive controller. These are software observations only.
 
 | Group | Segments | CAN-valid / sampled | Valid moving curvature samples | Inhibited |
 | --- | ---: | ---: | ---: | ---: |

@@ -21,6 +21,22 @@ def factory(time_ms, status):
 
 
 class TestLongitudinalAudit(unittest.TestCase):
+  def test_panda_latched_flag_vs_current_rate(self):
+    a = Audit("gateway")
+    for mode, rate in (("elm327", 18186), ("noOutput", 16000), ("noOutput", 0)):
+      msg = log.Event.new_message(valid=True)
+      msg.pandaStates = [{"safetyModel": mode, "faults": ["interruptRateCan2"], "canState1": {"irq1CallRate": rate},
+                          "canState2": {"irq0CallRate": 20000}}]
+      a.observe(msg)
+    msg.valid = False
+    a.observe(msg)
+    self.assertEqual(a.stats["unknown_panda"], 1)
+    self.assertEqual(a.stats["panda_can2_flag"], 3)
+    self.assertEqual(a.stats["can1_elm_peak_irq"], 18186)
+    self.assertEqual(a.stats["can1_elm_above_16000"], 1)
+    self.assertEqual(a.stats["can1_other_peak_irq"], 16000)
+    self.assertEqual(a.stats["can1_other_above_16000"], 0)
+
   def test_separate_sources(self):
     a = Audit("gateway")
     a.observe(event("carControl", 1, enabled=False))
@@ -130,3 +146,51 @@ class TestLongitudinalAudit(unittest.TestCase):
         replay([paths[0], paths[0]], "gateway")
       with self.assertRaises(ValueError):
         replay([paths[0], Path(root) / "other--0" / "rlog.zst"], "gateway")
+
+  def test_gateway_handover_is_distinct_from_requests_and_faults(self):
+    for step in (1, 9, 12):
+      audit = Audit("gateway")
+      audit.observe(event("carParams", 0, openpilotLongitudinalControl=True, pcmCruise=False))
+      audit.observe(event("carControl", 1, enabled=False, longActive=False))
+      audit.observe(factory(2, 7))
+      before = ((15 << 8) | (2 << 60)).to_bytes(32, "little")
+      after = ((((15 + step) & 15) << 8) | (2 << 60)).to_bytes(32, "little")
+      audit.frame(3 * MS, 333, 0, before)
+      audit.frame(5 * MS, 333, 0, after, sent=True)
+      audit.frame(6 * MS, 333, 192, after)
+      audit.frame(36 * MS, 333, 128, after)
+      audit.frame(56 * MS, 333, 128, after)
+      for key in ("params_software", "acc_7_frames", "acc_handovers", "rejected_acc", f"acc_counter_step_{step}",
+                  "requests_while_disabled", "requests_while_inactive", "requests_during_7_reporting_ready"):
+        self.assertEqual(audit.stats[key], 1, key)
+      self.assertEqual(audit.stats["acc_handover_discontinuity"], int(step != 1))
+      self.assertFalse(audit.stats["acc_2_frames"])
+
+  def test_display_handover_is_not_off_text(self):
+    audit = Audit("gateway")
+    before = (510 << 150).to_bytes(48, "little")
+    after = (2 << 208).to_bytes(48, "little")
+    audit.frame(0, 768, 0, before)
+    audit.frame(5 * MS, 768, 0, after, sent=True)
+    audit.frame(80 * MS, 768, 128, after)
+    for name in ("status", "heartbeat"):
+      self.assertEqual(audit.stats[f"display_{name}_changed"], 1)
+    self.assertFalse(audit.stats["display_extra_text_changed"] or audit.stats["echo_display_off_text"])
+    audit.frame(100 * MS, 768, 0, before)
+    audit.frame(250 * MS, 768, 128, (1 << 120).to_bytes(48, "little"))
+    self.assertEqual(audit.stats["display_handover_gap"], 1)
+    self.assertEqual(audit.stats["echo_display_off_text"], 1)
+    self.assertEqual(audit.stats["display_handovers"], 1)
+
+  def test_factory_hold_and_feedback_are_independent(self):
+    for harness, bus in (("gateway", 2), ("camera", 0)):
+      audit = Audit(harness)
+      audit.frame(0, 313, 0, (1 << 35).to_bytes(32, "little"))
+      audit.frame(1 * MS, 253, 0, bytes(8))
+      for t in (2, 102):
+        audit.frame(t * MS, 258, 0, (3 << 170).to_bytes(48, "little"))
+        audit.frame(t * MS, 267, 0, (3 << 88).to_bytes(48, "little"))
+        audit.frame(t * MS, 333, bus, ((3 << 60) | (1 << 77)).to_bytes(32, "little"))
+      self.assertEqual(audit.stats["factory_stationary_hold_requests"], 2)
+      for name in ("vmm_set", "hold_clear", "vmm_unknown", "hold_unknown"):
+        self.assertEqual(audit.stats["stationary_" + name], 1)

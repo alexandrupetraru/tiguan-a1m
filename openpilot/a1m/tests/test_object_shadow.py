@@ -106,3 +106,38 @@ class TestObjectShadow(unittest.TestCase):
       self.assertIn('"tracks":null', page)
       with self.assertRaises(FileExistsError):
         write_view(output, "gateway", samples)
+
+
+class TestApproach(unittest.TestCase):
+  @staticmethod
+  def sample(i, reference=6, generation=1, ego=16., vx=4., vision=True):
+    from opendbc.car.volkswagen.tiguan_objects import Object, Snapshot, Track
+    from openpilot.a1m.object_shadow import Sample
+    t = i * 50 * MS
+    x = 77. - .6 * i
+    tracks = tuple(Track(bank, generation, Object(1, 0, reference, x, y, vx, 0., 0., 2., 4., 1, i + 1)) for bank, y in (("A", .1), ("B", 2.6)))
+    return Sample(t, Snapshot(t, i % 16, tracks), Vision(72., 0., -5., .9) if vision else None, ego, False, True, None)
+
+  def test_closure_and_cross_bank_disagreement(self):
+    from tools.a1m.replay.approach import ApproachAudit
+    a = ApproachAudit()
+    for i in range(10):
+      self.assertEqual(a.observe(self.sample(i)), [])
+    reports = a.observe(self.sample(10))
+    self.assertEqual(len(reports), 2)
+    for report in reports:
+      self.assertAlmostEqual(report.range_rate, -12.)
+      self.assertAlmostEqual(report.inferred_rate, -12.)
+    self.assertEqual(a.stats["slower_with_lateral_conflict"], 1)
+    a.observe(self.sample(11, vision=False))
+    self.assertEqual(a.stats["without_vision"], 1)
+
+  def test_reject_broken_history_and_inconsistent_velocity(self):
+    from tools.a1m.replay.approach import ApproachAudit
+    for changes in ({"reference": 9}, {"generation": 2}, {"ego": None}, {"ego": math.inf}, {"vx": math.nan}, {"vx": 20.}):
+      a = ApproachAudit()
+      for i in range(10):
+        a.observe(self.sample(i))
+      self.assertEqual(a.observe(self.sample(10, **changes)), [])
+      self.assertEqual(a.observe(self.sample(12)), [])
+      self.assertFalse(a.stats["closing_comparisons"])

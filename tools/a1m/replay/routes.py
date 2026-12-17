@@ -70,6 +70,15 @@ def segment(path, gateway):
         raise ValueError('invalid shadow curvature')
       stats['lateral_samples'] += 1
       stats['lateral_inhibited'] += int(not active)
+    factory = ci.CS.factory
+    if state.accFaulted or not factory.complete:
+      if state.cruiseState.available or state.cruiseState.enabled or state.cruiseState.standstill or ci.CS.observation is not None:
+        raise RuntimeError('invalid factory state reported as usable')
+    if factory.radar in (6, 7) and not state.accFaulted:
+      raise RuntimeError('factory fault masked')
+    stats.update(acc_fault=int(state.accFaulted), status_missing=int(not factory.complete), status_disagree=int(factory.disagree),
+                 radar_7=int(factory.radar == 7), radar_7_tsk_normal=int(factory.radar == 7 and factory.tsk in (2, 3, 4)),
+                 stopped_hold=int(state.cruiseState.standstill), stopped_hold_esp=int(state.cruiseState.standstill and factory.esp_hold))
     if ci.apply(controls, e.logMonoTime)[1]:
       raise RuntimeError('unexpected output')
     stats.update(samples=1, can_valid=int(state.canValid), moving=int(state.vEgo > 1),

@@ -12,7 +12,7 @@ from openpilot.cereal import log
 
 MS = 1_000_000
 # Address, size and layout from vw_mqbevo_2024. The names are hypotheses on this vehicle.
-SIZES = {0x14D: 32, 0x300: 48, 0xDB: 48, 0x16A954AD: 8, 0x16A954C2: 8, 0x10B: 48, 0x102: 48, 0xFD: 8}
+SIZES = {0x14D: 32, 0x300: 48, 0xDB: 48, 0x16A954AD: 8, 0x16A954C2: 8, 0x10B: 48, 0x102: 48, 0xFD: 8, 0x139: 32}
 EXTERNAL = {0x14D, 0x300, 0xDB, 0x16A954AD, 0x16A954C2}
 # Observed sequence in MEB_Radar_Unknown_01. Byte 1 varies. Semantics unknown.
 EE_PATTERN = bytes.fromhex("ee 7f 60 18 01 00 02")
@@ -60,7 +60,25 @@ class Audit:
 
   def observe(self, event):
     now, kind = event.logMonoTime, event.which()
-    if kind == "carControl":
+    if kind == "pandaStates":
+      if not event.valid or len(event.pandaStates) != 1:
+        self.stats["unknown_panda"] += 1
+        return
+      p = event.pandaStates[0]
+      # Firmware numbers FDCAN1..3, pandad serializes canState0..2. The
+      # temporary fault bit can outlive the one-second rate measurement.
+      rate = max(p.canState1.irq0CallRate, p.canState1.irq1CallRate)
+      mode = "elm" if p.safetyModel == "elm327" else "other"
+      self.stats["panda_samples"] += 1
+      self.stats["panda_can2_flag"] += int(any(f == "interruptRateCan2" for f in p.faults))
+      self.stats[f"can1_{mode}_peak_irq"] = max(self.stats[f"can1_{mode}_peak_irq"], rate)
+      # This threshold comes from the recorded STM32H7 build, not a new limit.
+      self.stats[f"can1_{mode}_above_16000"] += int(rate > 16000)
+    elif kind == "carParams" and event.valid:
+      cp = event.carParams
+      mode = {(False, True): "factory", (True, False): "software"}.get((cp.openpilotLongitudinalControl, cp.pcmCruise), "other")
+      self.stats["params_" + ("passive" if cp.passive else mode)] += 1
+    elif kind == "carControl":
       if not event.valid:
         self.last.pop("enabled", None)
         self.last.pop("active", None)
@@ -84,12 +102,47 @@ class Audit:
           self.reset()
         return
       for c in getattr(event, kind):
+        if kind == "sendcan" and c.src == 1:
+          self.stats["bus1_requests"] += 1
         if c.address in SIZES:
           self.frame(now, c.address, c.src, c.dat, kind == "sendcan")
 
+  def handover(self, now: int, address: int, bus: int, data: bytes):
+    # A gateway initially connects both halves. Compare the last physical bus 0
+    # reception with the first observed bus 0 echo, never with a send request.
+    channel = "acc" if address == 0x14D else "display"
+    key = "before_" + channel
+    if bus == 0:
+      self.last[key] = now, int.from_bytes(data, "little")
+    elif bus == 128 and key in self.last:
+      stamp, prior = self.last.pop(key)
+      if not 0 <= now - stamp < 150 * MS:
+        self.stats[channel + "_handover_gap"] += 1
+        return
+      word = int.from_bytes(data, "little")
+      self.stats[channel + "_handovers"] += 1
+      if address == 0x14D:
+        step = ((word >> 8) - (prior >> 8)) & 15
+        self.stats[f"acc_counter_step_{step}"] += 1
+        self.stats["acc_handover_discontinuity"] += int(step != 1)
+      else:
+        for name, shift, mask in (("status", 208, 7), ("heartbeat", 150, 511), ("extra_text", 120, 63), ("set_speed", 76, 1023)):
+          self.stats[f"display_{name}_changed"] += int(((word ^ prior) >> shift) & mask != 0)
+
   def frame(self, now: int, address: int, bus: int, data: bytes, sent: bool = False):
+    if self.ext == 2 and not sent and address in (0x14D, 0x300) and bus in (0, 128, 192):
+      if len(data) != SIZES[address]:
+        self.stats["bad_handover_length"] += 1
+        self.reset()
+        return
+      self.handover(now, address, bus, data)
+      if bus == 192:
+        self.stats["rejected_acc" if address == 0x14D else "rejected_display"] += 1
+      elif bus == 128 and address == 0x300:
+        self.stats["echo_display_off_text"] += int(data[15] & 63 == 1)
+      return
     if sent:
-      if bus != 0 or address != 0x14D:
+      if bus != 0 or address not in (0x14D, 0x300):
         return
     elif bus != (self.ext if address in EXTERNAL else 0):
       return  # Do not count forwarded copies, echo or rejected TX as factory observations.
@@ -98,8 +151,16 @@ class Audit:
       self.reset()
       return
     word = int.from_bytes(data, "little")
-    if sent:
+    if sent and address == 0x300:
+      self.stats["display_requests"] += 1
+      self.stats["requested_display_off_text"] += int(data[15] & 63 == 1)
+    elif sent:
       self.stats["acc_requests"] += 1
+      self.stats["requests_while_disabled"] += int(self.recent("enabled", now) == 0)
+      self.stats["requests_while_inactive"] += int(self.recent("active", now) == 0)
+      if self.recent("acc", now) == 7:
+        self.stats["requests_during_7"] += 1
+        self.stats["requests_during_7_reporting_ready"] += int((word >> 60) & 7 in (2, 3, 4))
       self.stats["drive_off_requests"] += int((word >> 77) & 7 == 4)
       self.stats["start_bit_requests"] += (word >> 56) & 1
     elif address == 0x16A954C2:
@@ -124,6 +185,13 @@ class Audit:
       status = (word >> 60) & 7
       self.sample("acc", now, status)
       self.stats[f"acc_{status}_frames"] += 1
+      if status == self.recent("tsk", now) == 3:
+        self.stats["regulating_both"] += 1
+        if self.recent("motion", now) == 3 and (word >> 77) & 7 == 1:
+          self.stats["factory_stationary_hold_requests"] += 1
+          for name in ("vmm", "hold"):
+            observed = self.recent(name, now)
+            self.stats["stationary_" + name + "_" + {1: "set", 0: "clear", None: "unknown"}[observed]] += 1
       if status in (6, 7):
         tsk = self.recent("tsk", now)
         if tsk is not None and tsk not in (6, 7):
@@ -133,14 +201,19 @@ class Audit:
         if self.recent("active", now) == 1:
           self.stats[f"acc_{status}_active"] += 1
     elif address == 0x300:
+      self.stats["factory_display_off_text"] += int(data[15] & 63 == 1)
       if self.recent("acc", now) == 7:
         self.stats["display_samples_during_7"] += 1
         self.stats["range_codes_during_7"] += int(range_code(data) is not None)
+    elif address == 0x139:
+      self.last["vmm"] = now, (word >> 35) & 1
     elif address == 0xFD:
       self.last["hold"] = now, (word >> 53) & 1
     elif address == 0x102:
       # ESC_50 Motion_State is Motorola 171|2@0. Both bits are in byte 21.
-      if (data[21] >> 2) & 3 == 3 and self.recent("active", now) == 1:
+      motion = (data[21] >> 2) & 3
+      self.last["motion"] = now, motion
+      if motion == 3 and self.recent("active", now) == 1:
         hold = self.recent("hold", now)
         self.stats["stopped_active_hold_" + {1: "set", 0: "clear", None: "unknown"}[hold]] += 1
 
@@ -182,7 +255,7 @@ def replay(paths: list[Path], harness: str) -> Counter[str]:
         audit.stats["partial_segments"] += 1
         partial = True
         break
-      if event.which() in ("can", "sendcan", "carControl", "carState"):
+      if event.which() in ("can", "sendcan", "carControl", "carState", "carParams", "pandaStates"):
         relevant.append(event)
     for event in sorted(relevant, key=lambda e: e.logMonoTime):
       audit.observe(event)

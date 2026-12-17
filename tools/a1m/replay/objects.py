@@ -11,6 +11,7 @@ from opendbc.car.volkswagen.lead_observer import ACC_LEAD_ADDR
 from opendbc.car.volkswagen.tiguan_objects import FRAMES
 from openpilot.a1m.object_shadow import Sample, Shadow, Vision
 from openpilot.cereal import log
+from tools.a1m.replay.approach import ApproachAudit
 
 
 def events(path, bus, stats, observe=None):
@@ -61,6 +62,7 @@ def events(path, bus, stats, observe=None):
 def replay(path: Path, harness: str, samples: list[Sample] | None = None, observe=None) -> Shadow:
   shadow = Shadow(harness)
   decoder = shadow.decoder
+  approach = ApproachAudit()
   timeline = sorted(events(path, decoder.bus, shadow.stats, observe), key=lambda row: (row[0], row[1] == "acc"))
   last_acc = None
   for now, kind, value in timeline:
@@ -77,6 +79,7 @@ def replay(path: Path, harness: str, samples: list[Sample] | None = None, observ
       pair = decoder.feed(now, decoder.bus, *value)
       if pair is not None:
         shadow.on_pair(pair)
+        approach.observe(shadow.sample(now))
         if samples is not None and (last_acc is None or now - last_acc >= 100_000_000):
           samples.append(shadow.sample(now))
     elif kind == "acc":
@@ -84,6 +87,7 @@ def replay(path: Path, harness: str, samples: list[Sample] | None = None, observ
       last_acc = now
       if samples is not None:
         samples.append(sample)
+  shadow.stats.update({"approach_" + k: v for k, v in approach.stats.items()})
   shadow.stats["rejected"] += decoder.rejected
   shadow.stats["segments_without_pairs"] += not shadow.stats["pairs"]
   return shadow

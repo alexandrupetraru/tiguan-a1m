@@ -10,6 +10,9 @@ from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
 from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.system.ui.lib.application import TextAlignment
+from openpilot.system.ui.lib.multilang import tr
+from openpilot.system.ui.widgets.label import gui_label
 
 
 class Instruments:
@@ -41,11 +44,18 @@ class Instruments:
     self.driver.set_dimmed(0. if ui_state.engaged or ui_state.always_on_dm else 1.)
     self.driver.set_should_draw(True)
     self.driver.render()
+    if ui_state.CP is None or ui_state.CP.passive or ui_state.CP.dashcamOnly:
+      # No control icons in a receive-only session. Keep the label out of
+      # the speed display, navigation and every upstream alert.
+      badge = rl.Rectangle(right - 480, rect.y + 46, 430, 76)
+      rl.draw_rectangle_rounded(badge, 1., 18, rl.Color(18, 40, 57, 235))
+      gui_label(badge, tr("Passive only"), 38, rl.WHITE, alignment=TextAlignment.CENTER)
+      return
     self.indicator.set_should_draw(True)
     self.indicator.set_has_lead(sm.alive['radarState'] and sm['radarState'].leadOne.present)
     self.indicator.render(column)
     self.wheel.render_steering_wheel(column)
-    if ui_state.CP and not ui_state.CP.passive and sm.alive['controlsState']:
+    if sm.alive['controlsState']:
       self.torque.render(rect)
       if not show_map and sm.alive['modelV2']:
         self.confidence.render(rect)
