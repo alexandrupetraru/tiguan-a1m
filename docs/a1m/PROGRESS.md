@@ -26,6 +26,8 @@ The 3X UI keeps the existing speed display, alert renderer and camera preview. I
 
 ## Road-test readiness
 
+The [gateway harness audit and ARM bench](GATEWAY.md) compare direct and bridged traffic and test an isolated scheduling change. Electrical integrity and real transmission timing remain unresolved.
+
 At this v1.0 pin the ID.4 Gen 2 gateway profile uses the MEB safety policy, steering, native longitudinal control and automatic resume. Its [distance reader](../../opendbc_repo/opendbc/car/volkswagen/radar_interface.py) consumes camera-published filtered tracks for up to two objects per lane. The camera harness profile is dashcam-only. None of those control permissions transfer to a Tiguan through a shared firmware part number. Both Tiguan layouts remain passive.
 
 [Factory ACC and hold replay](LONGITUDINAL.md) now checks faults on both status sources and compares startup with and without the old Alpha mode. A separate [closing-speed check](OBJECTS.md) found material differences in lateral position. Do not feed the candidate object lists into controls.

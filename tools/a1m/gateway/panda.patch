@@ -1,0 +1,183 @@
+--- a/board/drivers/fdcan.h
++++ b/board/drivers/fdcan.h
+@@ -2,6 +2,7 @@
+ #define BOARD_DRIVERS_FDCAN_H
+
+ #include "board/drivers/drivers.h"
++#include "board/drivers/gateway_slot.h"
+
+ FDCAN_GlobalTypeDef *cans[PANDA_CAN_CNT] = {FDCAN1, FDCAN2, FDCAN3};
+
+@@ -29,6 +30,9 @@
+   if (get_ts_elapsed(time, last_reset) > 100000U) {  // 10 Hz
+     can_health[can_number].can_core_reset_cnt += 1U;
+     can_health[can_number].total_tx_lost_cnt += (FDCAN_TX_FIFO_EL_CNT - (FDCANx->TXFQS & FDCAN_TXFQS_TFFL)); // TX FIFO msgs will be lost after reset
++    if ((FDCANx->TXBC & FDCAN_TXBC_NDTB) != 0U) {
++      can_health[can_number].total_tx_lost_cnt += FDCANx->TXBRP & 1U;
++    }
+     llcan_clear_send(FDCANx);
+     last_reset = time;
+   }
+@@ -68,7 +72,7 @@
+
+   if (ir_reg != 0U) {
+     // Clear error interrupts
+-    FDCANx->IR |= (FDCAN_IR_PED | FDCAN_IR_PEA | FDCAN_IR_EP | FDCAN_IR_BO | FDCAN_IR_RF0L);
++    FDCANx->IR = ir_reg & (FDCAN_IR_PED | FDCAN_IR_PEA | FDCAN_IR_EP | FDCAN_IR_BO | FDCAN_IR_RF0L);
+     can_health[can_number].total_error_cnt += 1U;
+     // Check for RX FIFO overflow
+     if ((ir_reg & (FDCAN_IR_RF0L)) != 0U) {
+@@ -93,17 +97,33 @@
+     FDCAN_GlobalTypeDef *FDCANx = CANIF_FROM_CAN_NUM(can_number);
+     uint8_t bus_number = BUS_NUM_FROM_CAN_NUM(can_number);
+
+-    FDCANx->IR |= FDCAN_IR_TFE; // Clear Tx FIFO Empty flag
++    // IR is write-one-to-clear. Never acknowledge RX/error events from TX,
++    // or a new dedicated completion while servicing a FIFO interrupt.
++    uint32_t ir = FDCANx->IR & (FDCAN_IR_TFE | FDCAN_IR_TC);
++    FDCANx->IR = ir;
++    if ((ir & FDCAN_IR_TC) != 0U) {
++      gateway_pending[can_number] = false;
++    }
+
+-    if ((FDCANx->TXFQS & FDCAN_TXFQS_TFQF) == 0U) {
+-      CANPacket_t to_send;
+-      if (can_pop(can_queues[bus_number], &to_send)) {
++    can_ring *q = can_queues[bus_number];
++    uint32_t tx_status = FDCANx->TXFQS;
++    uint32_t TxFIFOSA = FDCAN_START_ADDRESS + (FDCANx->TXBC & FDCAN_TXBC_TBSA);
++    bool busy = (tx_status & FDCAN_TXFQS_TFQF) != 0U;
++    bool mixed = (FDCANx->TXBC & FDCAN_TXBC_NDTB) == (1UL << FDCAN_TXBC_NDTB_Pos);
++    bool dedicated = false;
++    CANPacket_t to_send;
++    if (busy && mixed && !gateway_pending[can_number] && ((FDCANx->TXBRP & 1U) == 0U) && (q->r_ptr != q->w_ptr)) {
++      const volatile canfd_fifo *normal = (const volatile canfd_fifo *)(TxFIFOSA + FDCAN_TX_FIFO_EL_SIZE);
++      dedicated = gateway_take_tail(q, bus_number, normal->header[0], &to_send);
++    }
++    if (dedicated || !busy) {
++      bool wait_for_clock = gateway_wait(q, gateway_pending[can_number]);
++      if (dedicated || (!wait_for_clock && can_pop(q, &to_send))) {
+         if (can_check_checksum(&to_send)) {
+           can_health[can_number].total_tx_cnt += 1U;
+
+-          uint32_t TxFIFOSA = FDCAN_START_ADDRESS + (can_number * FDCAN_OFFSET) + (FDCAN_RX_FIFO_0_EL_CNT * FDCAN_RX_FIFO_0_EL_SIZE);
+-          // get the index of the next TX FIFO element (0 to FDCAN_TX_FIFO_EL_CNT - 1)
+-          uint32_t tx_index = (FDCANx->TXFQS >> FDCAN_TXFQS_TFQPI_Pos) & 0x1FU;
++          // TFQPI includes the dedicated buffer offset in mixed mode.
++          uint32_t tx_index = dedicated ? 0U : ((tx_status & FDCAN_TXFQS_TFQPI) >> FDCAN_TXFQS_TFQPI_Pos);
+           // only send if we have received a packet
+           canfd_fifo *fifo;
+           fifo = (canfd_fifo *)(TxFIFOSA + (tx_index * FDCAN_TX_FIFO_EL_SIZE));
+@@ -123,6 +143,10 @@
+             BYTE_ARRAY_TO_WORD(fifo->data_word[i], &to_send.data[i*4U]);
+           }
+
++          if (dedicated) {
++            gateway_pending[can_number] = true;
++          }
++          __DMB();
+           FDCANx->TXBAR = (1UL << tx_index);
+
+           // Send back to USB
+@@ -159,7 +183,7 @@
+   uint32_t ir_reg = FDCANx->IR;
+
+   // Clear all new messages from Rx FIFO 0
+-  FDCANx->IR |= FDCAN_IR_RF0N;
++  FDCANx->IR = FDCAN_IR_RF0N;
+   while ((FDCANx->RXF0S & FDCAN_RXF0S_F0FL) != 0U) {
+     can_health[can_number].total_rx_cnt += 1U;
+     // get the index of the next RX FIFO element (0 to FDCAN_RX_FIFO_0_EL_CNT - 1)
+@@ -167,7 +191,7 @@
+
+     // Recommended to offset get index by at least +1 if RX FIFO is in overwrite mode and full (datasheet)
+     if ((FDCANx->RXF0S & FDCAN_RXF0S_F0F) == FDCAN_RXF0S_F0F) {
+-      rx_fifo_idx = ((rx_fifo_idx + 1U) >= FDCAN_RX_FIFO_0_EL_CNT) ? 0U : (rx_fifo_idx + 1U);
++      rx_fifo_idx = ((rx_fifo_idx + 1U) >= ((FDCANx->RXF0C & FDCAN_RXF0C_F0S) >> FDCAN_RXF0C_F0S_Pos)) ? 0U : (rx_fifo_idx + 1U);
+       can_health[can_number].total_rx_lost_cnt += 1U; // At least one message was lost
+     }
+
+--- a/board/stm32h7/llfdcan.h
++++ b/board/stm32h7/llfdcan.h
+@@ -3,6 +3,16 @@
+
+ #include "llfdcan_declarations.h"
+
++#if !defined(A1M_GATEWAY_BENCH) || !defined(STM32H725xx) || defined(PANDA_BODY)
++#error "H725 gateway bench build only"
++#endif
++
++// ES0491 2.22.2: never have two FIFO entries pending alongside a dedicated one.
++_Static_assert(FDCAN_TX_FIFO_EL_CNT == 1UL, "Single pending FIFO element required");
++_Static_assert(FDCAN_RX_FIFO_0_EL_SIZE == FDCAN_TX_FIFO_EL_SIZE, "Slot sizes must match");
++_Static_assert(((FDCAN_RX_FIFO_0_EL_CNT + 1U) * FDCAN_TX_FIFO_EL_SIZE) <= FDCAN_OFFSET, "Message RAM bounds");
++static volatile bool gateway_pending[PANDA_CAN_CNT];
++
+ // kbps multiplied by 10
+ const uint32_t speeds[SPEEDS_ARRAY_SIZE] = {100U, 200U, 500U, 1000U, 1250U, 2500U, 5000U, 10000U};
+ const uint32_t data_speeds[DATA_SPEEDS_ARRAY_SIZE] = {100U, 200U, 500U, 1000U, 1250U, 2500U, 5000U, 10000U, 20000U, 50000U};
+@@ -32,7 +42,7 @@
+ // CAN_SM_0
+ static void fdcan_track_config(FDCAN_GlobalTypeDef *FDCANx) {
+   volatile uint32_t *regs[] = {&(FDCANx->NBTP), &(FDCANx->DBTP), &(FDCANx->IE), &(FDCANx->ILS), &(FDCANx->ILE), &(FDCANx->GFC),
+-                               &(FDCANx->SIDFC), &(FDCANx->XIDFC), &(FDCANx->RXF0C), &(FDCANx->RXESC), &(FDCANx->TXBC), &(FDCANx->TXESC)};
++                               &(FDCANx->SIDFC), &(FDCANx->XIDFC), &(FDCANx->RXF0C), &(FDCANx->RXESC), &(FDCANx->TXBC), &(FDCANx->TXESC), &(FDCANx->TXBTIE)};
+   for (uint8_t i = 0U; i < (sizeof(regs) / sizeof(regs[0])); i++) {
+     register_set(regs[i], *regs[i], 0xFFFFFFFFU);
+   }
+@@ -191,20 +201,26 @@
+     FDCANx->GFC &= ~(FDCAN_GFC_ANFS); // Accept standard frames to FIFO 0
+
+     uint32_t RxFIFO0SA = FDCAN_START_ADDRESS + (can_number * FDCAN_OFFSET);
+-    uint32_t TxFIFOSA = RxFIFO0SA + (FDCAN_RX_FIFO_0_EL_CNT * FDCAN_RX_FIFO_0_EL_SIZE);
++    // Exchange one RX slot for dedicated TX buffer zero only on logical bus 2.
++    uint32_t dedicated = (BUS_NUM_FROM_CAN_NUM(can_number) == 2U) ? 1U : 0U;
++    uint32_t rx_count = FDCAN_RX_FIFO_0_EL_CNT - dedicated;
++    uint32_t TxFIFOSA = RxFIFO0SA + (rx_count * FDCAN_RX_FIFO_0_EL_SIZE);
+
+     // RX FIFO 0
+-    FDCANx->RXF0C |= (FDCAN_RX_FIFO_0_OFFSET + (can_number * FDCAN_OFFSET_W)) << FDCAN_RXF0C_F0SA_Pos;
+-    FDCANx->RXF0C |= FDCAN_RX_FIFO_0_EL_CNT << FDCAN_RXF0C_F0S_Pos;
++    FDCANx->RXF0C = (FDCAN_RX_FIFO_0_OFFSET + (can_number * FDCAN_OFFSET_W)) << FDCAN_RXF0C_F0SA_Pos;
++    FDCANx->RXF0C |= rx_count << FDCAN_RXF0C_F0S_Pos;
+     // RX FIFO 0 switch to non-blocking (overwrite) mode
+     FDCANx->RXF0C |= FDCAN_RXF0C_F0OM;
+
+     // TX FIFO (mode set earlier)
+-    FDCANx->TXBC |= (FDCAN_TX_FIFO_OFFSET + (can_number * FDCAN_OFFSET_W)) << FDCAN_TXBC_TBSA_Pos;
+-    FDCANx->TXBC |= FDCAN_TX_FIFO_EL_CNT << FDCAN_TXBC_TFQS_Pos;
++    FDCANx->TXBC = ((TxFIFOSA - FDCAN_START_ADDRESS) & FDCAN_TXBC_TBSA) |
++                    (dedicated << FDCAN_TXBC_NDTB_Pos) | (FDCAN_TX_FIFO_EL_CNT << FDCAN_TXBC_TFQS_Pos);
++    FDCANx->TXBTIE = dedicated;  // TC only for buffer zero, TFE for the FIFO
++    FDCANx->IR = FDCAN_IR_TC | FDCAN_IR_TFE;
++    gateway_pending[can_number] = false;
+
+     // Flush allocated RAM
+-    uint32_t EndAddress = TxFIFOSA + (FDCAN_TX_FIFO_EL_CNT * FDCAN_TX_FIFO_EL_SIZE);
++    uint32_t EndAddress = TxFIFOSA + ((dedicated + FDCAN_TX_FIFO_EL_CNT) * FDCAN_TX_FIFO_EL_SIZE);
+     for (uint32_t RAMcounter = RxFIFO0SA; RAMcounter < EndAddress; RAMcounter += 4U) {
+         *(uint32_t *)(RAMcounter) = 0x00000000;
+     }
+@@ -217,8 +233,11 @@
+     FDCANx->IE |= FDCAN_IE_RF0NE; // Rx FIFO 0 new message
+     FDCANx->IE |= FDCAN_IE_PEDE | FDCAN_IE_PEAE | FDCAN_IE_BOE | FDCAN_IE_EPE | FDCAN_IE_RF0LE;
+
+-    // Messages for INT1 (Only TFE works?)
+-    FDCANx->ILS |= FDCAN_ILS_TFEL;
++    // Route TX completions to INT1, including a possible waiting follow-up.
++    FDCANx->ILS = FDCAN_ILS_TFEL | FDCAN_ILS_TCL;
++    if (dedicated != 0U) {
++      FDCANx->IE |= FDCAN_IE_TCE;
++    }
+     FDCANx->IE |= FDCAN_IE_TFEE; // Tx FIFO empty
+
+     fdcan_track_config(FDCANx);
+@@ -238,7 +257,7 @@
+ void llcan_clear_send(FDCAN_GlobalTypeDef *FDCANx) {
+   // from datasheet: "Transmit cancellation is not intended for Tx FIFO operation."
+   // so we need to clear pending transmission manually by resetting FDCAN core
+-  FDCANx->IR |= 0x3FCFFFFFU; // clear all interrupts
++  FDCANx->IR = 0x3FCFFFFFU; // clear all interrupts
+   bool ret = llcan_init(FDCANx);
+   UNUSED(ret);
+ }
