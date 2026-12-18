@@ -858,3 +858,27 @@ msgstr "Navigație (alfa)"
 #: openpilot/a1m/ui/settings.py
 msgid "Requires Mapbox credentials and GPS. Routing shares your location and destination with Mapbox."
 msgstr "Necesită acces la Mapbox și GPS. Calcularea rutei transmite poziția și destinația către Mapbox."
+
+#: openpilot/a1m/ui/settings.py
+msgid "Vehicle"
+msgstr "Vehicul"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Select manually when the car cannot be identified."
+msgstr "Selectează manual când mașina nu poate fi identificată."
+
+#: openpilot/a1m/ui/settings.py
+msgid "Gateway enables controls; Camera is receive only. Takes effect at next start."
+msgstr "Gateway activează comenzile; Camera este doar recepție. Se aplică la următoarea pornire."
+
+#: openpilot/a1m/ui/settings.py
+msgid "Control mode"
+msgstr "Mod control"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Gateway: controls available"
+msgstr "Gateway: comenzi disponibile"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Camera: receive only"
+msgstr "Cameră: doar recepție"

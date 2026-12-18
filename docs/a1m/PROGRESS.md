@@ -2,33 +2,33 @@
 
 ## Scope and reproducibility
 
-This is a research fork from comma v1.0, with active Tiguan controls blocked. The reference branch is upstream-v1.0 at 8773a6b3f7a92479638e2e97829a10d067f61e27. The separate vehicle branch is [tiguan-a1m-v1.0](https://github.com/alexandrupetraru/opendbc/tree/tiguan-a1m-v1.0) at d6058682997ba46ab462b9d9ecf58fae42564d01. Jetlink v0.11.0 is pinned at 2a7b0bac4e38672a962ccd1644d4932ef8b732ee. Panda remains at the upstream pin. The previous working source was tiguan-mk3-jetlink-merge at 5fe3d9b6df, with opendbc 9c709c1c. It was not changed.
+This is a research fork from comma v1.0. The gateway Tiguan port is implemented and host/replay tested offline; on-car actuation remains blocked until device and vehicle validation are explicitly approved. The reference branch is upstream-v1.0 at 8773a6b3f7a92479638e2e97829a10d067f61e27. The separate vehicle branch is [tiguan-a1m-v1.0](https://github.com/alexandrupetraru/opendbc/tree/tiguan-a1m-v1.0), based at d6058682997ba46ab462b9d9ecf58fae42564d01 with the MQBEVO active-port commit `7423680cd69fa514498f2816a5a30044fd80c1bf`. Jetlink v0.11.0 is pinned at 2a7b0bac4e38672a962ccd1644d4932ef8b732ee. Panda branch `tiguan-a1m-v1.0` starts from upstream `2ac5253` with the gateway queue commit `9537533818d0503feac482050d63a941bedd071d`. The previous working source was tiguan-mk3-jetlink-merge at 5fe3d9b6df, with opendbc 9c709c1c. It was not changed.
 
 | Area | Result | Evidence and limits |
 | --- | --- | --- |
 | Host build | PASS | Apple Silicon, Python 3.12, frozen environment, scons -j4. No AGNOS build or flash. |
-| Host checks | PASS | 132 tests, one skipped. Includes integration, upstream controls, navigation, translations and params. The macOS replay harness uses a temporary params directory and one shutdown signal to avoid racing a second signal against process exit. |
+| Host checks | PASS | 133 tests, one skipped. Includes A1M manual-selection settings, integration, upstream controls, navigation, translations and params. The macOS replay harness uses a temporary params directory and one shutdown signal to avoid racing a second signal against process exit. |
 | Jetlink | PASS on CPU | 742 passed, one skipped, 201 subtests passed. Used CPU Clang since the default backend could not load LLVM. Real USB, iOS, GPU, power and sustained timing remain untested. |
-| opendbc | PASS on host | 18 Volkswagen tests. Firmware and interface modules ran 271 tests with 147 skips. Upstream safety suite ran 3,982 tests with 402 skips per configuration and passed its coverage check. It contains no active Tiguan safety implementation. |
-| 3X visuals | PARTIAL | 2160 × 1080 host renders of home, A1M settings, passive driving and a simulated alert. An optional private road still tests contrast. Speed and alerts are simulated. The host emitted D-Bus Wi-Fi and missing font glyph warnings. No device frame-rate, road-video, touch or full alert review. |
-| Native actuation | BLOCKED | No steering or longitudinal commands. No panda policy changes. Radar association, independent safety validation and hardware tests are outstanding. |
+| opendbc | PASS on host | 32 Volkswagen/Tiguan tests, 98 subtests. Full car/interface suite: 732 passed, 346 skipped, 10,657 subtests. Safety suite: 4,080 tests, 408 skips, 100% line/branch coverage, including MQBEVO stock/long, AWV forwarding/gating and curvature wind-down/re-engagement checks. |
+| 3X visuals | PARTIAL | 2160 × 1080 host matrix using real route 106 road/state values: home, A1M settings, passive badge, active engaged turning with lead, override, disengaged-active and small/mid/full/FCW alerts. The active frame asserts the comma 3X steering-usage-to-limit torque bar, rotated steering wheel, longitudinal lead indicator, confidence ball and driver monitor; passive and alert frames assert active instruments are hidden. Private road contrast, device frame rate, touch and full alert review remain open. |
+| Native actuation | OFFLINE PASS, ON-CAR BLOCKED | All 33 routes / 336 segments replayed through the 1.0 state/controller: 1,915,951 samples, 748,277 MQBEVO safety-approved output frames, zero rejected frames, zero active requests while faulted, zero acceleration/curvature violations, zero radar points. Stock-ACC lateral replay on its 6 eligible gateway routes emitted 154,102 safety-approved frames with zero rejects. Representative full `card` process replays selected the active gateway profile and emitted only expected frames. Synthetic tests cover stock AEB/FCW and low-rate/stale checks. No device deployment, flash, vehicle validation or road test has been performed. |
 | Device | BLOCKED | A1M recordings confirm tizi, tres, ox03c10 and AGNOS 20.6 on the old build. Release launch_env.sh expects 20.8. No OS upgrade or v1.0 launch on hardware. See [recovery](RECOVERY.md). |
 
 ## What runs
 
-The MQB Evo Gen 2 DBC, decoder and observer are in opendbc/car/volkswagen. A valid VW SUV VIN with CT chassis code and a single recognized VW or shared radar firmware can yield a fuzzy match. A known radar by itself cannot. With no upstream match and an unknown VIN, explicit Camera or Gateway selection can select a fuzzy, fixed, passive receive profile only if the single expected shared radar firmware and required CAN-FD message lengths agree. This fallback does not prove identity. The two harnesses use different receive buses. Startup duplication makes automatic topology detection unreliable. Leave unknown configurations passive.
+The MQB Evo Gen 2 DBC, decoder, observer, active state/controller and MQBEVO safety mode are in opendbc/car/volkswagen and opendbc/safety. Automatic VIN/firmware identification remains optional; manual `A1mVehicle=Tiguan Mk3` plus explicit `A1mHarness` selection is the supported owner workflow and is validated by CAN-FD message lengths before active construction. Camera remains passive/dashcam-only. Gateway is active-capable only when the explicit layout check passes and Alpha longitudinal is enabled for longitudinal control; with Alpha off it retains stock ACC and can provide lateral control. Automatic/unknown configurations stay passive.
 
-The Tiguan always sets dashcamOnly, passive, noOutput and radarUnavailable. The controller returns no messages even under a synthetic enable request. The factory retains steering, ACC, FCW and AEB responsibility. There is no ICBM, SCC-L, button emulation or radar disable. Keeping comma's upstream model and planner does not make this Tiguan capable of AutoSpeed. No claim is made about physical harness transparency or factory safety behavior in a real car.
+The default Tiguan configuration remains dashcamOnly, passive, noOutput and radarUnavailable. The explicit validated Gateway profile removes `dashcamOnly`/`passive`, selects `volkswagenMqbEvo` safety, and uses the upstream controller path with Tiguan state and longitudinal adaptations. `radarUnavailable=True` is intentional: no A/B or `ACC_19` point is ever published, so OpenPilot lead selection stays vision-only while factory radar/Front Assist remains powered. There is no ICBM, SCC-L, MADS, button emulation or radar disable. No claim is made about physical harness transparency or factory safety behavior in a real car.
 
 Jetlink remains off by default. A1M settings select USB or iPhone/iPad and optional iOS charging offroad. Selecting either port mode turns off ADB. Wi-Fi mode is developer-only. The upstream host supplies its own model selection. Early warp is disabled. Local model fallback resets both recurrent buffers. Only a passive session may attach the external model. Upstream monitoring and process failure handling remain enabled.
 
-The 3X UI keeps the existing speed display, alert renderer and camera preview. It adds release driver monitoring graphics, steering wheel, longitudinal indicator, confidence and torque widgets, offroad card fade, a passive badge, tizi night dimming and Romanian translations. Instruments that indicate active control stay hidden in passive mode. The optional right-side navigation panel defaults off. On tizi the switch requires a configured Mapbox token. The display also requires a destination, fresh GPS and a live valid instruction. Upstream navd handles routing. Provider acceptance and actual coverage have not been verified. This is not a new destination-entry service. Never commit tokens.
+The 3X UI keeps the existing speed display, alert renderer and camera preview. It adds release driver monitoring graphics, the rotating steering wheel, the comma 3X steering-usage-to-limit torque bar, longitudinal indicator, confidence, offroad card fade, a dynamic passive badge, tizi night dimming and Romanian translations. Instruments that indicate active control stay hidden in passive mode and are rendered/tested in the active host frame and full alert matrix. The optional right-side navigation panel defaults off. On tizi the switch requires a configured Mapbox token. The display also requires a destination, fresh GPS and a live valid instruction. Upstream navd handles routing. Provider acceptance and actual coverage have not been verified. This is not a new destination-entry service. Never commit tokens.
 
 ## Road-test readiness
 
 The [gateway harness audit and ARM bench](GATEWAY.md) compare direct and bridged traffic and test an isolated scheduling change. Electrical integrity and real transmission timing remain unresolved.
 
-At this v1.0 pin the ID.4 Gen 2 gateway profile uses the MEB safety policy, steering, native longitudinal control and automatic resume. Its [distance reader](../../opendbc_repo/opendbc/car/volkswagen/radar_interface.py) consumes camera-published filtered tracks for up to two objects per lane. The camera harness profile is dashcam-only. None of those control permissions transfer to a Tiguan through a shared firmware part number. Both Tiguan layouts remain passive.
+At this v1.0 pin the ID.4 Gen 2 gateway profile uses the MEB safety policy, steering, native longitudinal control and automatic resume. Its [distance reader](../../opendbc_repo/opendbc/car/volkswagen/radar_interface.py) consumes camera-published filtered tracks for up to two objects per lane. The Tiguan implementation deliberately does not transfer those radar permissions; it uses vision-only OpenPilot lead selection and preserves factory radar/AEB. The explicit Gateway Tiguan profile is implemented and offline-tested, while Camera remains dashcam-only. No Tiguan build has been deployed or validated on the car.
 
 [Factory ACC and hold replay](LONGITUDINAL.md) now checks faults on both status sources and compares startup with and without the old Alpha mode. A separate [closing-speed check](OBJECTS.md) found material differences in lateral position. Do not feed the candidate object lists into controls.
 
@@ -36,7 +36,7 @@ The passive controller returning no messages is only one part of startup. Upstre
 
 1. Complete [recovery and compatibility checks](RECOVERY.md) off the vehicle. Resolve the 20.6 and 20.8 mismatch without an implicit updater or flash. Verify the actual firmware, power, camera synchronization, touch, alerts, audio, thermal behavior, shutdown and Jetlink fallback with a recoverable bench setup.
 2. Before any passive drive, independently verify diagnostic startup traffic, CAN health, physical harness transparency, stock ACC, FCW and AEB. Preserve vehicle fault history. Require separate authorization for device changes. Limit a first recording to passive observation with no control outputs.
-3. Before any active test, establish target identity and timing with independent evidence, resolve hold and release and fault handling, implement and independently validate a Tiguan-specific safety policy and controller on a bench. Active testing would start at a closed facility under qualified supervision.
+3. Before any active test, use the explicit Gateway profile and verify target identity, harness topology, timing, stock ACC/FCW/AEB and the MQBEVO safety policy on an isolated bench. Active testing would start at a closed facility under qualified supervision; the host and recorded-route tests do not certify the vehicle.
 
 ## Private replay
 
@@ -77,15 +77,20 @@ Use a fresh development clone with recursive submodules and upstream LFS assets.
 scons -j4
 DEV=CPU:CLANG python -m tools.a1m.validation.host
 python -m tools.a1m.validation.ui
+python -m tools.a1m.validation.ui_matrix --help
+python -m tools.a1m.validation.active_replay --help
+python -m tools.a1m.validation.card_process --help
 (cd jetlink_repo && DEV=CPU:CLANG python -m pytest -q tests/openpilot)
 (cd opendbc_repo && python -m unittest discover -s opendbc/car/volkswagen/tests)
-(cd opendbc_repo && python -m unittest opendbc.car.tests.test_fw_fingerprint opendbc.car.tests.test_car_interfaces)
+(cd opendbc_repo && python -m pytest -q -o addopts="" opendbc/car/tests)
 (cd opendbc_repo && bash opendbc/safety/tests/test.sh)
 python -m tools.a1m.upstream.audit
 python -m openpilot.a1m.device.preflight docs/a1m/inventory.example.json
 ```
 
 The last command always exits 2. For private data, pass rlog.zst paths to python -m tools.a1m.replay.routes with no override, --gateway or --no-gateway. Pass aligned .npz exports to python -m tools.a1m.replay.shadow. Store inputs and intermediate output outside Git. Only anonymized totals belong in reports.
+
+For private route validation, `tools.a1m.validation.active_replay` takes roots or rlog files and writes JSON; `tools.a1m.validation.ui_matrix` accepts a recorded segment and optional local road still; `tools.a1m.validation.card_process` replays the full `card` process against an rlog with temporary Params. None of these tools opens a device socket. Keep private input paths and generated artifacts outside Git.
 
 ## Upgrades
 

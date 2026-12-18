@@ -1,6 +1,6 @@
 # Tiguan A1M development fork
 
-**Offline research only. Do not install on a device or use for driving.** Hardware launch is blocked. The Tiguan Mk3 receive profile cannot transmit control messages. This fork has no validated steering, longitudinal or AutoSpeed support for the Tiguan.
+**Offline research fork. Do not install on a device or use for driving until the release gates pass.** The comma 1.0 Tiguan Mk3 code port is present and validated offline across all 33 owner routes (336 segments), the 3X UI/alert matrix and a full `card` process replay, but it has not been validated on the vehicle or deployed. The explicit Gateway harness profile can exercise active steering/longitudinal code offline; the Camera harness remains passive. Factory radar/Front Assist remains part of the design, and the device/AGNOS and controlled vehicle gates are still open.
 
 See the [implementation results and replay evidence](docs/a1m/PROGRESS.md), [development contract](docs/a1m/IMPLEMENTATION_PLAN.md) and [recovery notes](docs/a1m/RECOVERY.md). The upstream README follows and describes comma software.
 

@@ -177,7 +177,8 @@ class HomeLayout(Widget):
       rl.draw_text_ex(font, alert_text, rl.Vector2(int(text_x), int(text_y)), HEAD_BUTTON_FONT_SIZE, 0, rl.WHITE)
 
     if not self.update_available and not self.alert_count and self.header_rect.width > 1100:
-      title = "A1M  -  " + tr("Passive only")
+      passive = ui_state.CP is None or ui_state.CP.passive or ui_state.CP.dashcamOnly
+      title = ("A1M  -  " + tr("Passive only")) if passive else "A1M"
       if measure_text_cached(font, self._version_text, 48).x + 510 < self.header_rect.width:
         badge = rl.Rectangle(self.header_rect.x, self.header_rect.y + 5, 460, 70)
         rl.draw_rectangle_rounded(badge, 1., 18, rl.Color(52, 60, 67, 255))

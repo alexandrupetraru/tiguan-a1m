@@ -21,6 +21,8 @@ class Instruments:
     self.driver.set_rect(rl.Rectangle(0, 0, 132, 132))
     self.driver.load_icons()
     self.wheel = HudRenderer()
+    # Comma 3X steering-usage-to-limit bar; the wheel above also tracks the
+    # measured steering angle from carState.
     self.torque = TorqueBar()
     self.indicator = LongIndicator()
     self.confidence = ConfidenceBall()

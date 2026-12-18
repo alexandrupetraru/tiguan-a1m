@@ -14,12 +14,17 @@ class A1mLayout(Widget):
     p = ui_state.params
     self.next_status = 0.
     self.status = ''
+    self.vehicle = multiple_button_item(lambda: tr("Vehicle"),
+                                        lambda: tr("Select manually when the car cannot be identified."),
+                                        [lambda: tr("Auto"), "Tiguan Mk3"], 0, 280,
+                                        callback=lambda i: self.write("A1mVehicle", i))
     self.link = multiple_button_item("Jetlink", lambda: tr("External inference in passive mode. USB and iOS turn off ADB."),
                                      [lambda: tr("Off"), "USB", "iPhone / iPad"], 0, 280, callback=lambda i: set_link(p, i))
-    self.harness = multiple_button_item(lambda: tr("Tiguan harness"), lambda: tr("Receive only. Takes effect at next start."),
+    self.harness = multiple_button_item(lambda: tr("Tiguan harness"),
+                                        lambda: tr("Gateway enables controls; Camera is receive only. Takes effect at next start."),
                                         [lambda: tr("Auto"), lambda: tr("Camera"), "Gateway"], 0, 228,
                                         callback=lambda i: self.write("A1mHarness", i))
-    for item in (self.link, self.harness):
+    for item in (self.link, self.vehicle, self.harness):
       item.action_item.set_enabled(ui_state.is_offroad)
     self.charge = toggle_item(lambda: tr("Charge phone"), initial_state=p.get_bool("JetlinkChargePhone"),
                               callback=lambda value: self.write("JetlinkChargePhone", value),
@@ -28,7 +33,8 @@ class A1mLayout(Widget):
                            lambda: tr("Requires Mapbox credentials and GPS. Routing shares your location and destination with Mapbox."),
                            initial_state=p.get_bool("A1mNavigation"), callback=lambda value: self.write("A1mNavigation", value),
                            enabled=lambda: ui_state.is_offroad() and (navigation_capable() or p.get_bool("A1mNavigation")))
-    self._scroller = Scroller([text_item("Tiguan Mk3", lambda: tr("Passive only")), self.harness, self.link,
+    self._scroller = Scroller([self.vehicle, self.harness, text_item(lambda: tr("Control mode"), lambda: self._mode_text()),
+                               self.link,
                                text_item(lambda: tr("Link status"), lambda: self.status), self.charge, self.nav],
                               line_separator=True, spacing=0)
 
@@ -50,6 +56,7 @@ class A1mLayout(Widget):
         self.link.action_item.selected_button = -1
       else:
         self.link.action_item.set_selected_button(link.MODES.index(mode))
+      self.vehicle.action_item.set_selected_button(ui_state.params.get("A1mVehicle") or 0)
       self.harness.action_item.set_selected_button(ui_state.params.get("A1mHarness") or 0)
       info = link.status() if mode != 'off' else None
       if mode == 'off':
@@ -59,3 +66,11 @@ class A1mLayout(Widget):
       else:
         self.status = mode.upper() + " - " + (tr("Ready") if info.ready and info.present else tr("Waiting"))
     self._scroller.render(rect)
+
+  def _mode_text(self):
+    harness = ui_state.params.get("A1mHarness") or 0
+    if harness == 2:
+      return tr("Gateway: controls available")
+    if harness == 1:
+      return tr("Camera: receive only")
+    return tr("Passive only")

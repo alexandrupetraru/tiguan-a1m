@@ -72,6 +72,22 @@ class TestA1M(unittest.TestCase):
     with patch.dict(os.environ, {"MAPBOX_TOKEN": "fixture"}):
       self.assertTrue(navigation_capable())
 
+  def test_manual_selection_settings(self):
+    from openpilot.a1m.ui import settings
+    p = Mock()
+    p.get.side_effect = lambda key: {"A1mHarness": 2, "A1mVehicle": 1}.get(key, 0)
+    p.get_bool.return_value = True
+    with patch.object(settings.ui_state, "params", p), patch.object(settings.ui_state, "is_offroad", return_value=True), \
+         patch.object(settings, "tr", side_effect=lambda text: text):
+      layout = object.__new__(settings.A1mLayout)
+      self.assertEqual(layout._mode_text(), "Gateway: controls available")
+      settings.A1mLayout.write("A1mVehicle", 1)
+      p.put.assert_called_once_with("A1mVehicle", 1, block=True)
+      p.reset_mock()
+      p.get_bool.return_value = False
+      settings.A1mLayout.write("A1mHarness", 1)
+      p.put.assert_not_called()
+
   def test_deployment_block(self):
     inventory = dict.fromkeys(CHECKS, True)
     inventory.update(device="tizi", road_sensor="ox03c10", panda="tres", agnos=REQUIRED_AGNOS)

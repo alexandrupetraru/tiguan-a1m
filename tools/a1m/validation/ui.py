@@ -39,7 +39,7 @@ def run(output: Path | None, background: Path | None):
   backdrop = gui_app.texture(str(background.resolve(strict=True))) if background else None
   if output:
     output.mkdir(parents=True, exist_ok=True)
-  captures = {2: 'home', 5: 'settings', 12: 'passive', 15: 'alert'}
+  captures = {2: 'home', 5: 'settings', 12: 'passive', 15: 'alert', 19: 'active'}
   for i, _ in enumerate(gui_app.render()):
     if i < 3:
       home.render(rect)
@@ -64,7 +64,12 @@ def run(output: Path | None, background: Path | None):
           indicator.assert_not_called()
           wheel.assert_not_called()
       else:
-        instruments.render(rect)
+        with patch.object(instruments.torque, 'render', wraps=instruments.torque.render) as torque, \
+             patch.object(instruments.wheel, 'render_steering_wheel',
+                          wraps=instruments.wheel.render_steering_wheel) as wheel:
+          instruments.render(rect)
+          torque.assert_called_once()
+          wheel.assert_called_once()
       if (get_alert(sm) is not None) != (13 <= i < 16):
         raise RuntimeError("Unexpected alert state")
       alerts.render(rect)
