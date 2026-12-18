@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-import os
-
 import numpy as np
 import requests
 
 import openpilot.cereal.messaging as messaging
+from openpilot.a1m.integration.settings import mapbox_token
 from openpilot.common.api import API_HOST, Api
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
@@ -50,7 +49,7 @@ class RouteEngine:
     self.recompute_hold = 0
     self.reroute_counter = 0
 
-    self.mapbox_token = os.environ.get("MAPBOX_TOKEN")
+    self.mapbox_token = mapbox_token() or None
     self.api = Api(self.params.get("DongleId")) if self.mapbox_token is None else None
     self.mapbox_host = "https://api.mapbox.com" if self.mapbox_token is not None else API_HOST.rstrip('/') + '/v1/nav'
 

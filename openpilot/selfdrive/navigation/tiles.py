@@ -1,4 +1,5 @@
 """Byte ranges of the hosted PMTiles basemap, cached on disk."""
+import os
 import re
 import time
 from pathlib import Path
@@ -13,6 +14,19 @@ from openpilot.selfdrive.navigation.pmtiles import HEADER_LENGTH
 
 CACHE_LIMIT = 64 * 1024 * 1024
 MERGE_GAP = 256 * 1024  # tiles this close together in the archive are fetched in one range request
+DIRECT_URL_FILE = "/data/nav_tiles_url"
+PROTOMAPS_BUILDS_URL = "https://build-metadata.protomaps.dev/builds.json"
+PROTOMAPS_BUILD_BASE = "https://build.protomaps.com/"
+
+
+def _direct_tiles_url() -> str:
+  url = os.environ.get("NAV_TILES_URL", "").strip()
+  if url:
+    return url
+  try:
+    return Path(DIRECT_URL_FILE).read_text(encoding="utf-8").strip()
+  except OSError:
+    return ""
 
 
 class RemoteTiles:
@@ -20,7 +34,8 @@ class RemoteTiles:
     self.cache = Path(Paths.comma_home() if PC else '/data') / 'navigation' / 'tiles'
     self.cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     self.session = requests.Session()
-    self.api = Api(Params().get('DongleId'))
+    self.direct_url = _direct_tiles_url()
+    self.api = None if self.direct_url else Api(Params().get('DongleId'))
     self.url = ''
     self.expires = 0
     self.etag = None
@@ -39,7 +54,19 @@ class RemoteTiles:
 
   def _fetch(self, offset: int, length: int) -> bytes:
     try:
-      if time.time() >= self.expires - 60:  # noqa: TID251 - SAS expiry is a Unix timestamp
+      if self.direct_url:
+        if not self.url:
+          if self.direct_url.lower() == 'protomaps':
+            response = self.session.get(PROTOMAPS_BUILDS_URL, timeout=10)
+            response.raise_for_status()
+            builds = response.json()
+            if not builds:
+              raise ValueError('empty Protomaps build list')
+            self.url = PROTOMAPS_BUILD_BASE + builds[-1]['key']
+          else:
+            self.url = self.direct_url
+          self.expires = float('inf')
+      elif time.time() >= self.expires - 60:  # noqa: TID251 - SAS expiry is a Unix timestamp
         response = self.api.get(f'v1/{self.api.dongle_id}/nav/tiles', access_token=self.api.get_token(), timeout=10)
         response.raise_for_status()
         metadata = response.json()

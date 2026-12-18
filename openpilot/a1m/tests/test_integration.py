@@ -10,6 +10,8 @@ from opendbc.car import structs
 from jetlink.openpilot.testing import check_adapter, check_fallback, check_seam
 from openpilot.a1m import jetlink_adapter as link
 from openpilot.a1m.device.preflight import blockers, CHECKS, REQUIRED_AGNOS
+from openpilot.a1m.integration import navigation as nav
+from openpilot.a1m.integration import settings as a1m_settings
 from openpilot.a1m.integration.settings import navigation_capable, set_link
 from openpilot.a1m.integration.startup import startup_registered
 
@@ -69,10 +71,11 @@ class TestA1M(unittest.TestCase):
     self.assertIs(result, small.run.return_value)
 
   def test_nav_gate(self):
-    with patch.dict(os.environ, {"MAPBOX_TOKEN": ""}):
-      self.assertFalse(navigation_capable())
-    with patch.dict(os.environ, {"MAPBOX_TOKEN": "fixture"}):
-      self.assertTrue(navigation_capable())
+    with patch.object(a1m_settings, "MAPBOX_TOKEN_FILE", "/nonexistent-mapbox-token"):
+      with patch.dict(os.environ, {"MAPBOX_TOKEN": ""}):
+        self.assertFalse(navigation_capable())
+      with patch.dict(os.environ, {"MAPBOX_TOKEN": "fixture"}):
+        self.assertTrue(navigation_capable())
 
   def test_manual_selection_settings(self):
     from openpilot.a1m.ui import settings
@@ -104,6 +107,20 @@ class TestA1M(unittest.TestCase):
       settings.A1mLayout.write("A1mHarness", 1)
       p.put.assert_not_called()
 
+  def test_destination_description(self):
+    from openpilot.a1m.ui import settings
+    p = Mock()
+    values = {"NavDestination": None}
+    p.get.side_effect = lambda key: values.get(key)
+    layout = object.__new__(settings.A1mLayout)
+    layout._destination_status = ""
+    with patch.object(settings.ui_state, "params", p), patch.object(settings, "tr", side_effect=lambda text: text):
+      self.assertEqual(layout._destination_button_text(), "SET")
+      self.assertIn("Not set", layout._destination_description())
+      values["NavDestination"] = {"latitude": 44.4268, "longitude": 26.1025, "name": "Bucharest"}
+      self.assertEqual(layout._destination_button_text(), "CHANGE")
+      self.assertIn("Bucharest", layout._destination_description())
+
   def test_a1m_unregistered_startup_gate(self):
     p = Mock()
     p.get.return_value = "UnregisteredDevice"
@@ -128,3 +145,52 @@ class TestA1M(unittest.TestCase):
     self.assertIn('ln -sfn jetlink_repo/jetlink jetlink', script)
     self.assertIn('sudo -n bash jetlink/comma/jetlink-root.sh boot /data/params/d/JetlinkLink &', script)
     self.assertIn('sudo chgrp audio /dev/snd/*C*', script)
+
+
+class TestA1MNavigation(unittest.TestCase):
+  def test_mapbox_token_file(self):
+    with TemporaryDirectory() as d, patch.dict(os.environ, {"MAPBOX_TOKEN": ""}, clear=False):
+      token_path = Path(d) / "mapbox_token"
+      token_path.write_text("pk.file-token\n", encoding="utf-8")
+      with patch.object(a1m_settings, "MAPBOX_TOKEN_FILE", str(token_path)):
+        self.assertEqual(a1m_settings.mapbox_token(), "pk.file-token")
+        self.assertTrue(navigation_capable())
+      token_path.unlink()
+      with patch.object(a1m_settings, "MAPBOX_TOKEN_FILE", str(token_path)):
+        self.assertEqual(a1m_settings.mapbox_token(), "")
+        self.assertFalse(navigation_capable())
+
+  def test_parse_coordinates(self):
+    self.assertEqual(nav.parse_coordinates("44.4268, 26.1025"), (44.4268, 26.1025))
+    self.assertEqual(nav.parse_coordinates("  44.4268   26.1025 "), (44.4268, 26.1025))
+    self.assertIsNone(nav.parse_coordinates("Bucharest"))
+    self.assertIsNone(nav.parse_coordinates("91, 26"))
+    self.assertIsNone(nav.parse_coordinates("44, -181"))
+
+  def test_resolve_coordinates(self):
+    self.assertEqual(nav.resolve_destination("44.4268, 26.1025")[0:2], (44.4268, 26.1025))
+    with self.assertRaisesRegex(ValueError, "Mapbox token"):
+      nav.resolve_destination("Piata Unirii, Bucuresti", token="")
+
+  def test_geocode_destination(self):
+    response = Mock(status_code=200)
+    response.json.return_value = {"features": [{
+      "geometry": {"coordinates": [26.1025, 44.4268]},
+      "place_name": "Piata Unirii, Bucuresti, Romania",
+    }]}
+    with patch.object(nav.requests, "get", return_value=response) as get:
+      result = nav.resolve_destination("Piata Unirii, Bucuresti", token="pk.test")
+    self.assertEqual(result, (44.4268, 26.1025, "Piata Unirii, Bucuresti, Romania"))
+    self.assertIn("/Piata%20Unirii%2C%20Bucuresti.json", get.call_args.args[0])
+    self.assertEqual(get.call_args.kwargs["params"]["access_token"], "pk.test")
+
+  def test_set_clear_destination(self):
+    params = Mock()
+    nav.set_destination(params, 44.4268, 26.1025, "Bucharest")
+    params.put.assert_called_once_with(
+      "NavDestination", {"latitude": 44.4268, "longitude": 26.1025, "name": "Bucharest"}, block=True)
+    nav.clear_destination(params)
+    params.remove.assert_called_once_with("NavDestination")
+    self.assertEqual(nav.destination_text({"latitude": 44.4268, "longitude": 26.1025}), "44.42680, 26.10250")
+    with self.assertRaises(ValueError):
+      nav.set_destination(params, 95, 26)

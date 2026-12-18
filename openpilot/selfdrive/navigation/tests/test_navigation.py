@@ -1,4 +1,5 @@
 import gzip
+import os
 import re
 import struct
 import tempfile
@@ -216,6 +217,12 @@ class TestEndToEnd(TileServerCase):
 
 
 class TestRemoteTiles(TileServerCase):
+  def test_direct_url_skips_comma_api(self):
+    with patch.dict(os.environ, {"NAV_TILES_URL": self.url}):
+      with closing(PMTiles(RemoteTiles())) as archive:
+        self.assertEqual(archive.get(0, 0, 0), road_tile())
+    self.api.get.assert_not_called()
+
   def test_shared_cache_and_refresh(self):
     with closing(PMTiles(RemoteTiles())) as archive:
       archive.source.expires = 0  # the signed URL is refreshed before the next fetch
