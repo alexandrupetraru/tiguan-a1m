@@ -15,7 +15,9 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from opendbc.can import CANParser
 from opendbc.car.carlog import carlog
+from opendbc.car.volkswagen.values import CAR, Bus, DBC
 from openpilot.tools.lib.logreader import LogReader
 
 carlog.setLevel(logging.ERROR)
@@ -99,8 +101,10 @@ def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start:
   stats = Counter()
   send_addresses = Counter()
   send_buses = Counter()
+  acc18_statuses = Counter()
   pair_counts = Counter()
   all_pair_counts = Counter()
+  acc18_parser = CANParser(DBC[CAR.VOLKSWAGEN_TIGUAN_MK3][Bus.pt], [("ACC_18", 50)], 0)
   params = []
   radar_points = 0
   last_car_state_valid = None
@@ -136,6 +140,9 @@ def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start:
       stats["invalid_sendcan_events"] += int(not sendcan_valid)
       if last_car_state_valid is not None and sendcan_valid != last_car_state_valid:
         stats["sendcan_validity_mismatch"] += 1
+      acc18_parser.update([(event.logMonoTime, [(frame.address, bytes(frame.dat), frame.src) for frame in event.sendcan])])
+      for status in acc18_parser.vl_all[0x14D]["ACC_Status_ACC"]:
+        acc18_statuses[int(status)] += 1
       for frame in event.sendcan:
         send_addresses[frame.address] += 1
         send_buses[(frame.address, frame.src)] += 1
@@ -196,6 +203,7 @@ def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start:
     "stats": dict(sorted(stats.items())),
     "send_addresses": {hex(addr): count for addr, count in sorted(send_addresses.items())},
     "send_buses": {f"{addr:#x}@{bus}": count for (addr, bus), count in sorted(send_buses.items())},
+    "acc18_status_counts": {str(status): count for status, count in sorted(acc18_statuses.items())},
     "process_output": {"stdout_bytes": len(stdout), "stderr_bytes": len(stderr)},
     "radar_points": radar_points,
     "ok": True,
