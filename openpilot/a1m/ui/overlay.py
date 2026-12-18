@@ -40,7 +40,8 @@ class Instruments:
       self.navigation.render(rl.Rectangle(rect.x + rect.width - PANEL_WIDTH, rect.y, PANEL_WIDTH, rect.height))
     elif self.navigation is not None:
       self.close()
-    right = rect.x + rect.width - (PANEL_WIDTH if show_map else 0)
+    content = rl.Rectangle(rect.x, rect.y, rect.width - (PANEL_WIDTH if show_map else 0), rect.height)
+    right = content.x + content.width
     column = rl.Rectangle(right - 150, rect.y + rect.height - 310, 100, 280)
     self.driver.set_position(rect.x + 55, rect.y + rect.height - 185)
     self.driver.set_dimmed(0. if ui_state.engaged or ui_state.always_on_dm else 1.)
@@ -58,7 +59,7 @@ class Instruments:
     self.indicator.render(column)
     self.wheel.render_steering_wheel(column)
     if sm.alive['controlsState']:
-      self.torque.render(rect)
+      self.torque.render(content)
       if not show_map and sm.alive['modelV2']:
         self.confidence.render(rect)
 

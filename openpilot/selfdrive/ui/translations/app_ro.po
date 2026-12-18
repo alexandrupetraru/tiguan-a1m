@@ -876,8 +876,16 @@ msgid "Control mode"
 msgstr "Mod control"
 
 #: openpilot/a1m/ui/settings.py
-msgid "Gateway: controls available"
-msgstr "Gateway: comenzi disponibile"
+msgid "Gateway: controls active"
+msgstr "Gateway: comenzi active"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Gateway selected (restart required)"
+msgstr "Gateway selectat (necesită repornire)"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Select Tiguan Mk3 for gateway controls"
+msgstr "Selectează Tiguan Mk3 pentru comenzile gateway"
 
 #: openpilot/a1m/ui/settings.py
 msgid "Camera: receive only"

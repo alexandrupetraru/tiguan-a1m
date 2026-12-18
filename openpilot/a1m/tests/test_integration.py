@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
+from opendbc.car import structs
 from jetlink.openpilot.testing import check_adapter, check_fallback, check_seam
 from openpilot.a1m import jetlink_adapter as link
 from openpilot.a1m.device.preflight import blockers, CHECKS, REQUIRED_AGNOS
@@ -75,12 +76,26 @@ class TestA1M(unittest.TestCase):
   def test_manual_selection_settings(self):
     from openpilot.a1m.ui import settings
     p = Mock()
-    p.get.side_effect = lambda key: {"A1mHarness": 2, "A1mVehicle": 1}.get(key, 0)
+    values = {"A1mHarness": 2, "A1mVehicle": 1, "JetlinkLink": 2}
+    p.get.side_effect = lambda key: values.get(key, 0)
     p.get_bool.return_value = True
-    with patch.object(settings.ui_state, "params", p), patch.object(settings.ui_state, "is_offroad", return_value=True), \
+    active_cp = SimpleNamespace(
+      passive=False, dashcamOnly=False, carFingerprint="VOLKSWAGEN_TIGUAN_MK3",
+      safetyConfigs=[SimpleNamespace(safetyModel=structs.CarParams.SafetyModel.volkswagenMqbEvo)],
+    )
+    with patch.object(settings.ui_state, "params", p), patch.object(settings.ui_state, "CP", active_cp), \
+         patch.object(settings.ui_state, "is_offroad", return_value=True), \
          patch.object(settings, "tr", side_effect=lambda text: text):
       layout = object.__new__(settings.A1mLayout)
-      self.assertEqual(layout._mode_text(), "Gateway: controls available")
+      self.assertEqual(layout._mode_text(), "Gateway: controls active")
+      p.get_bool.return_value = False
+      self.assertEqual(layout._mode_text(), "Gateway selected (restart required)")
+      values["A1mVehicle"] = 0
+      self.assertEqual(layout._mode_text(), "Select Tiguan Mk3 for gateway controls")
+      values.update(A1mVehicle=1, A1mHarness=1)
+      self.assertEqual(layout._mode_text(), "Camera: receive only")
+      values["A1mHarness"] = 2
+      p.get_bool.return_value = True
       settings.A1mLayout.write("A1mVehicle", 1)
       p.put.assert_called_once_with("A1mVehicle", 1, block=True)
       p.reset_mock()
@@ -96,3 +111,8 @@ class TestA1M(unittest.TestCase):
     self.assertEqual(len(blockers(inventory)), 2)
     script = (ROOT / 'launch_chffrplus.sh').read_text()
     self.assertLess(script.index('exit 78'), script.index('source "$DIR/launch_env.sh"'))
+    self.assertIn('/data/tiguan-a1m-staged', script)
+    self.assertIn('TIGUAN_ALLOW_AGNOS_UPDATE', script)
+    self.assertIn('ln -sfn jetlink_repo/jetlink jetlink', script)
+    self.assertIn('sudo -n bash jetlink/comma/jetlink-root.sh boot /data/params/d/JetlinkLink &', script)
+    self.assertIn('sudo chgrp audio /dev/snd/*C*', script)

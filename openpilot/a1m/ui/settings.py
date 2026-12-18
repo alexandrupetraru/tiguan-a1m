@@ -1,4 +1,5 @@
 import time
+from opendbc.car import structs
 from openpilot.a1m import jetlink_adapter as link
 from openpilot.a1m.integration.settings import navigation_capable, set_link
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -69,8 +70,18 @@ class A1mLayout(Widget):
 
   def _mode_text(self):
     harness = ui_state.params.get("A1mHarness") or 0
+    vehicle = ui_state.params.get("A1mVehicle") or 0
     if harness == 2:
-      return tr("Gateway: controls available")
+      if vehicle != 1:
+        return tr("Select Tiguan Mk3 for gateway controls")
+      cp = getattr(ui_state, "CP", None)
+      runtime_active = (cp is not None and not cp.passive and not cp.dashcamOnly and
+                        cp.carFingerprint == "VOLKSWAGEN_TIGUAN_MK3" and
+                        any(cfg.safetyModel == structs.CarParams.SafetyModel.volkswagenMqbEvo for cfg in cp.safetyConfigs) and
+                        ui_state.params.get_bool("OpenpilotEnabledToggle"))
+      if runtime_active:
+        return tr("Gateway: controls active")
+      return tr("Gateway selected (restart required)")
     if harness == 1:
       return tr("Camera: receive only")
     return tr("Passive only")

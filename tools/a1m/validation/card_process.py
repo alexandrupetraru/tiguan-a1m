@@ -10,6 +10,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -19,38 +20,77 @@ from openpilot.tools.lib.logreader import LogReader
 
 carlog.setLevel(logging.ERROR)
 
+ALLOWED_LONG = {(addr, 0) for addr in (0x303, 0x397, 0x300, 0x14D, 0x26B)}
+REQUIRED_LONG = {(addr, 0) for addr in (0x303, 0x397, 0x300, 0x14D)}
+ALLOWED_STOCK = {(0x303, 0), (0x397, 0), (0x12B, 2)}
+REQUIRED_STOCK = {(0x303, 0), (0x397, 0)}
+PROCESS_ERROR = re.compile(r"(?im)^(?:traceback|fatal|exception|error:)|uncaught exception|process crashed")
 
-def replay(path: Path, vehicle: int, harness: int, alpha_long: bool) -> dict:
+
+def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start: bool = False) -> dict:
   import openpilot.selfdrive.test.process_replay.process_replay as pr
 
   old_generate = pr.generate_environ_config
   old_params_root = os.environ.get("PARAMS_ROOT")
+  all_logs = list(LogReader(str(path)))
   with tempfile.TemporaryDirectory() as tmp:
     params_root = Path(tmp) / "params"
     os.environ["PARAMS_ROOT"] = str(params_root)
+    stdout_path = Path(tmp) / "card.stdout"
+    stderr_path = Path(tmp) / "card.stderr"
 
     def generate_environ_config(*args, **kwargs):
       env = old_generate(*args, **kwargs)
       env["PARAMS_ROOT"] = str(params_root)
       env["LOGPRINT"] = "ERROR"
+      if cold_start:
+        env["SKIP_FW_QUERY"] = "1"
       return env
 
     pr.generate_environ_config = generate_environ_config
+    migration_module = None
+    old_migrate_all = None
+    if cold_start:
+      # Exercise the production fallback path: no cached CarParams and no FW
+      # responses, so card must use A1mVehicle/A1mHarness after CAN
+      # fingerprinting. Migration still needs the legacy CP, so strip it after
+      # migration and before process replay builds Params.
+      import openpilot.selfdrive.test.process_replay.migration as migration_module
+      old_migrate_all = migration_module.migrate_all
+
+      def cold_migrate_all(logs, *args, **kwargs):
+        return [event for event in old_migrate_all(logs, *args, **kwargs) if event.which() != "carParams"]
+
+      migration_module.migrate_all = cold_migrate_all
     try:
       cfg = pr.get_process_config("card")
-      logs = pr.replay_process(
-        cfg,
-        list(LogReader(str(path))),
-        custom_params={
-          "OpenpilotEnabledToggle": True,
-          "A1mVehicle": vehicle,
-          "A1mHarness": harness,
-          "AlphaLongitudinalEnabled": alpha_long,
-        },
-        disable_progress=True,
-      )
+      saved_stdout, saved_stderr = os.dup(1), os.dup(2)
+      with stdout_path.open("wb") as capture_stdout, stderr_path.open("wb") as capture_stderr:
+        os.dup2(capture_stdout.fileno(), 1)
+        os.dup2(capture_stderr.fileno(), 2)
+        try:
+          logs = pr.replay_process(
+            cfg,
+            all_logs,
+            custom_params={
+              "OpenpilotEnabledToggle": True,
+              "A1mVehicle": vehicle,
+              "A1mHarness": harness,
+              "AlphaLongitudinalEnabled": alpha_long,
+            },
+            disable_progress=True,
+          )
+        finally:
+          os.dup2(saved_stdout, 1)
+          os.dup2(saved_stderr, 2)
+          os.close(saved_stdout)
+          os.close(saved_stderr)
+      stdout = stdout_path.read_text(encoding="utf8", errors="replace")
+      stderr = stderr_path.read_text(encoding="utf8", errors="replace")
     finally:
       pr.generate_environ_config = old_generate
+      if migration_module is not None:
+        migration_module.migrate_all = old_migrate_all
       if old_params_root is None:
         os.environ.pop("PARAMS_ROOT", None)
       else:
@@ -58,9 +98,13 @@ def replay(path: Path, vehicle: int, harness: int, alpha_long: bool) -> dict:
 
   stats = Counter()
   send_addresses = Counter()
+  send_buses = Counter()
+  pair_counts = Counter()
+  all_pair_counts = Counter()
   params = []
   radar_points = 0
-  for event in logs:
+  last_car_state_valid = None
+  for event in sorted(logs, key=lambda item: item.logMonoTime):
     kind = event.which()
     if kind == "carParams":
       cp = event.carParams
@@ -77,6 +121,7 @@ def replay(path: Path, vehicle: int, harness: int, alpha_long: bool) -> dict:
       })
     elif kind == "carState":
       cs = event.carState
+      last_car_state_valid = bool(cs.canValid)
       stats["car_state"] += 1
       stats["can_valid"] += int(cs.canValid)
       stats["acc_faulted"] += int(cs.accFaulted)
@@ -86,34 +131,72 @@ def replay(path: Path, vehicle: int, harness: int, alpha_long: bool) -> dict:
       radar_points += len(event.radarTracks.points)
       stats["radar_tracks"] += 1
     elif kind == "sendcan":
+      sendcan_valid = bool(event.valid)
+      stats["sendcan_events"] += 1
+      stats["invalid_sendcan_events"] += int(not sendcan_valid)
+      if last_car_state_valid is not None and sendcan_valid != last_car_state_valid:
+        stats["sendcan_validity_mismatch"] += 1
       for frame in event.sendcan:
         send_addresses[frame.address] += 1
+        send_buses[(frame.address, frame.src)] += 1
+        all_pair_counts[(frame.address, frame.src)] += 1
         stats["sendcan_frames"] += 1
-        if len(frame.dat) <= 64:
-          stats["sendcan_bytes"] += len(frame.dat)
+        if sendcan_valid:
+          pair_counts[(frame.address, frame.src)] += 1
+          stats["valid_sendcan_frames"] += 1
+        else:
+          stats["invalid_sendcan_frames"] += 1
+        if not (0 < len(frame.dat) <= 64):
+          stats["bad_sendcan_length"] += 1
+        stats["sendcan_bytes"] += len(frame.dat)
 
   final_params = params[-1] if params else None
   if final_params is None:
     raise RuntimeError("card did not publish carParams")
   if final_params["carFingerprint"] != "VOLKSWAGEN_TIGUAN_MK3":
     raise RuntimeError(f"wrong fingerprint: {final_params}")
-  if final_params["networkLocation"] != "gateway" or final_params["passive"] or final_params["dashcamOnly"]:
-    raise RuntimeError(f"wrong manual gateway profile: {final_params}")
-  if not final_params["openpilotLongitudinalControl"] or final_params["pcmCruise"]:
-    raise RuntimeError(f"wrong longitudinal profile: {final_params}")
-  if final_params["safetyModel"] != "volkswagenMqbEvo":
-    raise RuntimeError(f"wrong safety model: {final_params}")
-  if final_params["safetyParam"] != (2 | 16 | (1 if alpha_long else 0)):
-    raise RuntimeError(f"wrong safety param: {final_params}")
+  if harness == 1:
+    if (final_params["networkLocation"] != "fwdCamera" or not final_params["passive"] or
+        not final_params["dashcamOnly"] or final_params["openpilotLongitudinalControl"] or
+        final_params["safetyModel"] != "noOutput"):
+      raise RuntimeError(f"wrong manual camera profile: {final_params}")
+    allowed_pairs, required_pairs = set(), set()
+  elif harness == 2 and vehicle == 1:
+    if final_params["networkLocation"] != "gateway" or final_params["passive"] or final_params["dashcamOnly"]:
+      raise RuntimeError(f"wrong manual gateway profile: {final_params}")
+    if final_params["openpilotLongitudinalControl"] != alpha_long or final_params["pcmCruise"] != (not alpha_long):
+      raise RuntimeError(f"wrong longitudinal profile: {final_params}")
+    if final_params["safetyModel"] != "volkswagenMqbEvo":
+      raise RuntimeError(f"wrong safety model: {final_params}")
+    if final_params["safetyParam"] != (2 | 16 | (1 if alpha_long else 0)):
+      raise RuntimeError(f"wrong safety param: {final_params}")
+    allowed_pairs = ALLOWED_LONG if alpha_long else ALLOWED_STOCK
+    required_pairs = REQUIRED_LONG if alpha_long else REQUIRED_STOCK
+  else:
+    raise RuntimeError(f"unsupported manual test profile vehicle={vehicle} harness={harness}")
+
   if radar_points:
     raise RuntimeError(f"radarTracks published {radar_points} points")
-  if stats["sendcan_frames"] == 0:
+  if stats["bad_sendcan_length"]:
+    raise RuntimeError(f"invalid sendcan output: {dict(stats)}")
+  if required_pairs and stats["valid_sendcan_frames"] == 0:
     raise RuntimeError("card produced no sendcan frames")
+  unexpected_pairs = set(all_pair_counts) - allowed_pairs
+  missing_pairs = required_pairs - set(pair_counts)
+  if unexpected_pairs or missing_pairs:
+    raise RuntimeError(f"sendcan address/bus mismatch: unexpected={sorted(unexpected_pairs)} missing={sorted(missing_pairs)}")
+
+  if PROCESS_ERROR.search(stdout) or PROCESS_ERROR.search(stderr):
+    raise RuntimeError(f"card process reported an error:\n{stdout[-1000:]}\n{stderr[-1000:]}")
+
   return {
     "path": str(path),
+    "cold_start": cold_start,
     "params": final_params,
     "stats": dict(sorted(stats.items())),
     "send_addresses": {hex(addr): count for addr, count in sorted(send_addresses.items())},
+    "send_buses": {f"{addr:#x}@{bus}": count for (addr, bus), count in sorted(send_buses.items())},
+    "process_output": {"stdout_bytes": len(stdout), "stderr_bytes": len(stderr)},
     "radar_points": radar_points,
     "ok": True,
   }
@@ -125,6 +208,7 @@ def main() -> int:
   parser.add_argument("--vehicle", type=int, default=1)
   parser.add_argument("--harness", type=int, default=2)
   parser.add_argument("--no-alpha-long", action="store_true")
+  parser.add_argument("--cold-start", action="store_true")
   parser.add_argument("--json", type=Path)
   args = parser.parse_args()
 
@@ -133,14 +217,14 @@ def main() -> int:
   failed = False
   for path in args.paths:
     try:
-      result = replay(path, args.vehicle, args.harness, alpha_long)
+      result = replay(path, args.vehicle, args.harness, alpha_long, args.cold_start)
     except Exception as exc:
       failed = True
       result = {"path": str(path), "ok": False, "error": f"{type(exc).__name__}: {exc}"}
     results.append(result)
     print(f"{path}: ok={result.get('ok')} {result.get('error', '')}".rstrip(), flush=True)
 
-  manifest = {"alpha_long": alpha_long, "vehicle": args.vehicle, "harness": args.harness,
+  manifest = {"alpha_long": alpha_long, "cold_start": args.cold_start, "vehicle": args.vehicle, "harness": args.harness,
               "results": results}
   if args.json:
     args.json.parent.mkdir(parents=True, exist_ok=True)

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 
-# Block hardware launch before the AGNOS updater or any other device writes.
-if [ -e /AGNOS ]; then
-  echo "Tiguan A1M development build. Device launch is disabled." >&2
+DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null && pwd )"
+
+# Require an explicit staging marker before this development checkout can run
+# on comma hardware. This prevents a checked-out branch from becoming the boot
+# payload merely by being fetched onto the device.
+if [ -e /AGNOS ] && [ ! -f /data/tiguan-a1m-staged ]; then
+  echo "Tiguan A1M deployment marker missing. Device launch is disabled." >&2
   exit 78
 fi
-
-DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null && pwd )"
 
 source "$DIR/launch_env.sh"
 
@@ -18,8 +20,19 @@ function agnos_init {
   # set success flag for current boot slot
   sudo abctl --set_success
 
+  # TODO: do this without udev in AGNOS
+  # udev does this, but sometimes we startup faster
+  sudo chgrp gpu /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0
+  sudo chmod 660 /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0
+  sudo chgrp audio /dev/snd/*C*
+  sudo chmod 660 /dev/snd/*C*
+
   # Check if AGNOS update is required
   if [ "$(< /VERSION)" != "$AGNOS_VERSION" ]; then
+    if [ "${TIGUAN_ALLOW_AGNOS_UPDATE:-0}" != "1" ]; then
+      echo "AGNOS $(< /VERSION) does not match staged AGNOS_VERSION=$AGNOS_VERSION; refusing implicit update." >&2
+      exit 78
+    fi
     AGNOS_PY="$DIR/openpilot/common/hardware/comma/agnos.py"
     MANIFEST="$DIR/openpilot/system/hardware/comma/agnos.json"
     if "$AGNOS_PY" --verify "$MANIFEST"; then
@@ -82,9 +95,13 @@ function launch {
   ln -sfn rednose_repo/rednose rednose
   ln -sfn teleoprtc_repo/teleoprtc teleoprtc
   ln -sfn tinygrad_repo/tinygrad tinygrad
+  ln -sfn jetlink_repo/jetlink jetlink
 
   # hardware specific init
   if [ -f /AGNOS ]; then
+    # Jetlink: keep the USB-C port from drawing power at boot while the link is
+    # enabled. This is a no-op with the link off.
+    sudo -n bash jetlink/comma/jetlink-root.sh boot /data/params/d/JetlinkLink &
     agnos_init
   fi
 

@@ -24,11 +24,12 @@ from openpilot.cereal import log
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.latcontrol_curvature import LatControlCurvature
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
-from opendbc.car import DT_CTRL, gen_empty_fingerprint, structs
+from opendbc.car import Bus, DT_CTRL, gen_empty_fingerprint, structs
 from opendbc.car.carlog import carlog
+from opendbc.can import CANPacker
 from opendbc.car.volkswagen.interface import CarInterface
 from opendbc.car.volkswagen.tiguan import apply_manual_profile, profile_supported
-from opendbc.car.volkswagen.values import CAR, NetworkLocation
+from opendbc.car.volkswagen.values import CAR, DBC, NetworkLocation
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.safety.tests.libsafety import libsafety_py
 
@@ -150,6 +151,11 @@ class SafetyChecker:
     self.rx_rejected += int(not ok)
     return ok
 
+  def rx_packet(self, packet) -> bool:
+    ok = bool(self.safety.safety_rx_hook(packet))
+    self.rx_rejected += int(not ok)
+    return ok
+
   def tx(self, addr: int, data: bytes, bus: int) -> bool:
     ok = bool(self.safety.safety_tx_hook(self.packet(addr, bus, data)))
     self.tx_rejected += int(not ok)
@@ -164,6 +170,165 @@ class SafetyChecker:
   def set_time(self, timestamp_ns: int, route_start_ns: int) -> None:
     # The safety library models the MCU microsecond timer as a 32-bit counter.
     self.safety.set_timer(((timestamp_ns - route_start_ns) // 1_000) & 0xFFFFFFFF)
+
+  def set_timer_us(self, timestamp_us: int) -> None:
+    self.safety.set_timer(timestamp_us & 0xFFFFFFFF)
+
+  def heartbeat(self, engaged: bool) -> None:
+    self.safety.safety_heartbeat(bool(engaged))
+
+  def heartbeat_check(self) -> None:
+    self.safety.safety_heartbeat_check()
+
+  def tick(self) -> bool:
+    self.safety.safety_tick()
+    return bool(self.safety.safety_config_valid())
+
+  def relay_malfunction(self) -> bool:
+    return bool(self.safety.safety_a.state.relay_malfunction)
+
+  def fwd_hook(self, bus: int, addr: int) -> int:
+    return int(self.safety.safety_fwd_hook(bus, addr))
+
+
+class SafetyPacker:
+  def __init__(self):
+    self.packer = CANPacker(DBC[MODEL][Bus.pt])
+
+  def make(self, message: str, bus: int, values: dict | None = None):
+    addr, data, bus = self.packer.make_can_msg(message, bus, values or {})
+    return libsafety_py.make_CANPacket(addr, bus, data)
+
+
+class EngagementInjector:
+  """Drive the production SET-button safety path without forcing controls_allowed."""
+  def __init__(self):
+    self.packer = CANPacker(DBC[MODEL][Bus.pt])
+    self.counter = None
+
+  def _send(self, safety: SafetyChecker, *, setzen: int = 0, abbrechen: int = 0) -> None:
+    assert self.counter is not None
+    counter = self.counter
+    self.counter = (self.counter + 1) % 16
+    addr, data, bus = self.packer.make_can_msg("GRA_ACC_01", 0, {
+      "COUNTER": counter,
+      "GRA_Tip_Setzen": setzen,
+      "GRA_Tip_Wiederaufnahme": 0,
+      "GRA_Abbrechen": abbrechen,
+    })
+    safety.rx(addr, bytes(data), bus)
+
+  def replace_recorded_gra(self, observed_data: bytes, safety: SafetyChecker, want_engage: bool) -> None:
+    if self.counter is None:
+      self.counter = observed_data[1] & 0x0F
+    word = int.from_bytes(observed_data, "little")
+    if (word >> 13) & 1:
+      self._send(safety, abbrechen=1)
+      return
+    if want_engage and not safety.get_controls_allowed():
+      # A normal operator SET press/release pair. Sending both edges preserves
+      # the production RX path while avoiding any forced controls_allowed.
+      self._send(safety, setzen=1)
+      self._send(safety, setzen=0)
+    else:
+      self._send(safety)
+
+
+def populate_rx_fixture(safety: SafetyChecker, packer: SafetyPacker) -> None:
+  cfg = safety.safety.safety_a.setup.current_safety_config
+  for index in range(cfg.rx_checks_len):
+    messages = [m for m in cfg.rx_checks[index].msg if m.addr != 0]
+    if not messages:
+      raise RuntimeError(f"RX check {index} has no message")
+    msg = messages[0]
+    name = packer.packer.dbc.addr_to_msg[msg.addr].name
+    values = {"TSK_Status": 3} if name == "Motor_51" else {}
+    packet = packer.make(name, msg.bus, values)
+    if not safety.rx_packet(packet):
+      raise RuntimeError(f"fixture RX rejected {name}")
+
+
+def engage_fixture(safety: SafetyChecker, packer: SafetyPacker) -> None:
+  if safety.get_controls_allowed():
+    return
+  # A real operator SET press/release is the production path that permits
+  # openpilot-longitudinal control. The paired frames also update its counter.
+  for pressed in (1, 0):
+    packet = packer.make("GRA_ACC_01", 0, {
+      "GRA_Tip_Setzen": pressed,
+      "GRA_Tip_Wiederaufnahme": 0,
+      "GRA_Abbrechen": 0,
+    })
+    if not safety.rx_packet(packet):
+      raise RuntimeError("fixture GRA_ACC_01 rejected")
+
+
+def run_safety_lifecycle_checks() -> dict:
+  """Exercise stale RX, heartbeat loss and stock-ECU collision protection."""
+  errors: list[str] = []
+  checks = {
+    "stale_rx_inhibits": False,
+    "heartbeat_loss_inhibits": False,
+    "relay_and_stock_ecu_blocked": False,
+  }
+  for alpha_long in (False, True):
+    param = 2 | 16 | (1 if alpha_long else 0)
+    try:
+      safety = SafetyChecker(param)
+      packer = SafetyPacker()
+      safety.set_timer_us(0)
+      populate_rx_fixture(safety, packer)
+      engage_fixture(safety, packer)
+      safety.heartbeat(True)
+      safety.heartbeat_check()
+      if not safety.tick() or not safety.get_controls_allowed():
+        raise RuntimeError("fresh heartbeat fixture did not remain enabled")
+      safety.set_timer_us(2_000_001)
+      safety.heartbeat(True)
+      safety.tick()
+      if safety.get_controls_allowed() or safety.safety.safety_config_valid():
+        raise RuntimeError("stale RX frames did not inhibit controls")
+      checks["stale_rx_inhibits"] = True
+
+      safety = SafetyChecker(param)
+      packer = SafetyPacker()
+      safety.set_timer_us(0)
+      populate_rx_fixture(safety, packer)
+      engage_fixture(safety, packer)
+      safety.heartbeat(True)
+      safety.heartbeat_check()
+      if not safety.get_controls_allowed():
+        raise RuntimeError("heartbeat fixture did not engage")
+      safety.heartbeat(False)
+      for _ in range(3):
+        safety.heartbeat_check()
+      if safety.get_controls_allowed():
+        raise RuntimeError("lost heartbeat did not inhibit controls")
+      checks["heartbeat_loss_inhibits"] = True
+
+      safety = SafetyChecker(param)
+      packer = SafetyPacker()
+      safety.set_timer_us(0)
+      populate_rx_fixture(safety, packer)
+      engage_fixture(safety, packer)
+      safety.heartbeat(True)
+      safety.tick()
+      safety.tick()
+      if alpha_long:
+        if safety.fwd_hook(2, 0x14D) != -1 or safety.fwd_hook(2, 0x303) != -1 or safety.fwd_hook(2, 0xDB) != 0:
+          raise RuntimeError("MQBEVO longitudinal relay allowlist mismatch")
+      else:
+        if safety.fwd_hook(2, 0x303) != -1 or safety.fwd_hook(2, 0x14D) != 0:
+          raise RuntimeError("MQBEVO stock relay allowlist mismatch")
+      # A frame on the commanded TX bus/address must trip the stock-ECU guard.
+      safety.rx_packet(safety.packet(0x303, 0, bytes(24)))
+      if not safety.relay_malfunction():
+        raise RuntimeError("stock-ECU collision did not set relay malfunction")
+      checks["relay_and_stock_ecu_blocked"] = True
+    except Exception as exc:
+      errors.append(f"alpha_long={alpha_long}: {type(exc).__name__}: {exc}")
+
+  return {"checks": checks, "errors": errors, "ok": not errors and all(checks.values())}
 
 
 class OutputDecoder:
@@ -272,8 +437,9 @@ def make_control(cp, ci, vehicle_model, lat_control, long_control, state, replay
   recorded_active = replay.recent(now, replay.selfdrive_time, 300) and replay.selfdrive_active
   forced_enabled = engage == "moving" and moving
   brake_override = bool(cs.brakePressed and cs.vEgoRaw > 0.0)
-  enabled = bool((recorded_enabled or forced_enabled) and not brake_override)
-  requested_active = bool((recorded_active or forced_enabled) and not brake_override)
+  vehicle_ready = bool(cs.cruiseState.available and not cs.accFaulted and not cs.stockAeb)
+  enabled = bool((recorded_enabled or forced_enabled) and vehicle_ready and not brake_override)
+  requested_active = bool(enabled and (recorded_active or forced_enabled))
 
   cc = structs.CarControl(enabled=enabled)
   standstill = abs(cs.vEgo) <= max(cp.minSteerSpeed, 0.3) or cs.standstill
@@ -324,7 +490,7 @@ def make_control(cp, ci, vehicle_model, lat_control, long_control, state, replay
   return cc
 
 
-def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage: str) -> dict:
+def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage: str, certify: bool = False) -> dict:
   paths = [(index, Path(raw_path)) for index, raw_path in segments]
   first_events, first_partial = read_events(paths[0][1])
   topology, fingerprint = route_topology(first_events)
@@ -374,6 +540,13 @@ def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage:
   lat_control = LatControlCurvature(cp, ci, DT_CTRL)
   long_control = LongControl(cp)
   safety = SafetyChecker(cp.safetyConfigs[0].safetyParam) if run_mode != "passive" else None
+  injector = EngagementInjector() if safety is not None and run_mode == "active-long" else None
+  # A gateway-harness rlog contains both the physical RX frame and the panda's
+  # returned forwarded copy. Safety hooks model physical RX only; feeding our
+  # own returned TX-frame copies back as RX would falsely flag a relay fault.
+  safety_tx_echo = ({(0x303, 0), (0x397, 0), (0x300, 0), (0x14D, 0), (0x26B, 0)}
+                    if run_mode == "active-long" else
+                    ({(0x303, 0), (0x397, 0), (0x12B, 2)} if run_mode == "stock-lateral" else set()))
   decoder = OutputDecoder()
   replay = ReplayState()
   replay.steer_ratio = cp.steerRatio
@@ -394,6 +567,7 @@ def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage:
   last_hms = None
   last_acc_status = None
   rejection_details = []
+  last_safety_tick_ns = route_start
 
   for segment_index, path in paths:
     if segment_index == paths[0][0]:
@@ -410,9 +584,11 @@ def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage:
       long_control = LongControl(cp)
       if safety is not None:
         safety = SafetyChecker(cp.safetyConfigs[0].safetyParam)
+        injector = EngagementInjector() if run_mode == "active-long" else None
       replay = ReplayState()
       replay.steer_ratio = cp.steerRatio
       replay.selfdrive_state_alert_hud_visual = 0
+      last_safety_tick_ns = events[0].logMonoTime if events else 0
     previous_segment = segment_index
 
     for event in events:
@@ -432,15 +608,13 @@ def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage:
       if not frames:
         continue
       can = [(addr, data, src) for addr, data, src in frames]
-      if safety is not None:
-        safety.set_time(event.logMonoTime, route_start)
-        for addr, data, src in can:
-          if len(data) <= 64:
-            safety.rx(addr, data, src)
 
       state = ci.update([(event.logMonoTime, can)])
       replay.time = event.logMonoTime
       stats["samples"] += 1
+      stats["recorded_selfdrive_enabled"] += int(
+        replay.recent(event.logMonoTime, replay.selfdrive_time, 300) and replay.selfdrive_enabled
+      )
       stats["can_valid"] += int(state.canValid)
       stats["moving"] += int(state.vEgo > 1.0)
       stats["factory_acc_enabled"] += int(state.cruiseState.enabled)
@@ -473,15 +647,38 @@ def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage:
         stats["long_active"] += int(cc.longActive)
 
       if safety is not None:
-        # Enter controls only on an engagement edge; RX hooks remain free to
-        # cancel or disallow controls on brake, cancel, gas, or TSK changes.
-        if not cc.enabled:
-          safety.set_controls_allowed(False)
-          replay.sim_enabled = False
-        elif not replay.sim_enabled and state.canValid and not state.brakePressed:
-          safety.set_controls_allowed(True)
-          replay.sim_enabled = True
+        # Feed every RX frame through the production safety hooks. In moving
+        # engagement mode, replace only the recorded GRA button frame with a
+        # CRC/counter-valid SET sequence so the normal main-switch + falling
+        # edge path remains the sole way controls_allowed can become true.
+        safety.set_time(event.logMonoTime, route_start)
+        desired_enabled = bool(cc.enabled)
+        for addr, data, src in can:
+          if len(data) > 64:
+            continue
+          if injector is not None and addr == 0x12B and src == 0:
+            injector.replace_recorded_gra(data, safety, bool(desired_enabled and state.canValid and not state.brakePressed))
+          elif (addr, src) in safety_tx_echo:
+            continue
+          else:
+            safety.rx(addr, data, src)
+        safety.heartbeat(desired_enabled)
+        if event.logMonoTime - last_safety_tick_ns >= 1_000_000_000:
+          safety.heartbeat_check()
+          valid = safety.tick()
+          stats["safety_ticks"] += 1
+          stats["safety_tick_invalid"] += int(not valid)
+          if not valid and len(errors) < 20:
+            errors.append(f"safety tick invalid at {event.logMonoTime}")
+          last_safety_tick_ns = event.logMonoTime
         stats["safety_controls_allowed"] += int(safety.get_controls_allowed())
+        if not safety.get_controls_allowed():
+          # selfdrived only exposes active actuators while panda reports
+          # controls_allowed. Mirror that gate so blocked frames are never
+          # generated in the first place.
+          cc.enabled = False
+          cc.latActive = False
+          cc.longActive = False
 
       _, sends = ci.apply(cc.as_reader(), event.logMonoTime)
       for addr, data, bus in sends:
@@ -623,6 +820,17 @@ def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage:
     errors.append("active control survived stock AEB")
   if stats["resume_while_gateway_fault"]:
     errors.append("resume survived gateway fault")
+  if safety is not None and safety.rx_rejected:
+    errors.append(f"safety rejected {safety.rx_rejected} RX frames")
+  if stats["safety_tick_invalid"]:
+    errors.append(f"safety tick invalidated controls {stats['safety_tick_invalid']} times")
+  incomplete = base["partial_segments"] > 0 or base["segment_gaps"] > 0
+  active_output = stats["safety_tx_accepted"] > 0
+  if certify and incomplete:
+    errors.append("incomplete route input in certification mode")
+  expected_active = (engage == "moving" or stats["recorded_selfdrive_enabled"] > 0)
+  if certify and expected_active and run_mode in ("active-long", "stock-lateral") and not active_output:
+    errors.append("eligible route produced no safety-approved active output")
   result = dict(base)
   result.update(stats)
   result.update({
@@ -635,7 +843,10 @@ def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage:
     "launch_entered": launch_entered,
     "ramp_entered": ramp_entered,
     "last_acc_status": last_acc_status,
+    "safety_tx_rejected": safety.tx_rejected if safety is not None else 0,
     "safety_rx_rejected": safety.rx_rejected if safety is not None else 0,
+    "active_output": active_output,
+    "incomplete": incomplete,
     "rejection_details": rejection_details,
     "errors": errors,
   })
@@ -643,9 +854,9 @@ def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage:
 
 
 def _worker(args):
-  route, segments, mode, engage = args
+  route, segments, mode, engage, certify = args
   try:
-    return replay_route(route, segments, mode, engage)
+    return replay_route(route, segments, mode, engage, certify)
   except Exception as exc:
     return {
       "route": route,
@@ -661,12 +872,14 @@ def main() -> int:
   parser.add_argument("roots", nargs="+", type=Path, help="Folders or rlog files to scan")
   parser.add_argument("--mode", choices=("auto", "active-long", "stock-lateral", "passive"), default="auto")
   parser.add_argument("--engage", choices=("recorded", "moving"), default="recorded")
+  parser.add_argument("--certify", action="store_true")
   parser.add_argument("--jobs", type=int, default=4)
   parser.add_argument("--output", type=Path)
   args = parser.parse_args()
 
+  lifecycle = run_safety_lifecycle_checks()
   routes = discover_routes(args.roots)
-  work = [(route, [(index, str(path)) for index, path in segments], args.mode, args.engage)
+  work = [(route, [(index, str(path)) for index, path in segments], args.mode, args.engage, args.certify)
           for route, segments in routes.items()]
 
   results = []
@@ -690,14 +903,26 @@ def main() -> int:
         totals[key] += value
     if result.get("errors"):
       failed.append(result["route"])
+  eligible = [r for r in results if r.get("mode") in ("active-long", "stock-lateral")]
+  active_routes = [r["route"] for r in eligible if r.get("active_output")]
+  inactive_eligible = [r["route"] for r in eligible if not r.get("active_output")]
+  incomplete = [r["route"] for r in results if r.get("incomplete")]
+  if not lifecycle["ok"]:
+    failed.append("safety_lifecycle")
 
   summary = {
     "mode": args.mode,
     "engage": args.engage,
+    "certify": args.certify,
     "route_count": len(results),
     "segment_count": sum(result.get("segments", 0) for result in results),
+    "eligible_active_routes": len(eligible),
+    "active_output_routes": len(active_routes),
+    "inactive_eligible_routes": sorted(inactive_eligible),
+    "incomplete_routes": sorted(incomplete),
     "failed_routes": sorted(set(failed)),
     "totals": dict(sorted(totals.items())),
+    "safety_lifecycle": lifecycle,
     "routes": results,
   }
   if args.output:

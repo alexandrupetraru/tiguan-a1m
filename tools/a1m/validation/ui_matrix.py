@@ -109,6 +109,7 @@ def run(output: Path | None, background: Path | None, sample: dict):
   from openpilot.common.hardware import PC
   from opendbc.car.structs import CarParams, CarState
   from openpilot.a1m.ui.overlay import Instruments
+  from openpilot.a1m.ui import overlay as overlay_module
   from openpilot.selfdrive.ui.layouts.home import HomeLayout
   from openpilot.selfdrive.ui.layouts.settings.settings import PanelType, SettingsLayout
   from openpilot.selfdrive.ui.onroad.alert_renderer import AlertRenderer, get_alert
@@ -218,6 +219,7 @@ def run(output: Path | None, background: Path | None, sample: dict):
     sm.data["modelV2"] = reader("modelV2", model)
     sm.data["vehicleParameters"] = reader("vehicleParameters",
                                           lambda msg: setattr(msg.vehicleParameters, "roll", sample.get("roll", 0.0)))
+    sm.data["gpsLocation"] = reader("gpsLocation", lambda msg: setattr(msg.gpsLocation, "hasFix", True))
 
     def dm(msg):
       d = msg.driverMonitoringState
@@ -246,6 +248,10 @@ def run(output: Path | None, background: Path | None, sample: dict):
   frames = iter(gui_app.render())
   evidence = {}
 
+  def step():
+    sm.frame += 1
+    next(frames)
+
   def capture(name: str):
     screen = rl.cpu.screen()
     height, width = screen.shape[:2]
@@ -261,15 +267,23 @@ def run(output: Path | None, background: Path | None, sample: dict):
       )
     evidence[name] = {"width": 2160, "height": 1080, "std": round(float(screen.std()), 2)}
 
+  def status_weights():
+    from openpilot.selfdrive.ui.ui_state import UIStatus
+    return {
+      UIStatus.ENGAGED.name: round(float(instruments.torque._status.weight(UIStatus.ENGAGED)), 3),
+      UIStatus.OVERRIDE.name: round(float(instruments.torque._status.weight(UIStatus.OVERRIDE)), 3),
+      UIStatus.DISENGAGED.name: round(float(instruments.torque._status.weight(UIStatus.DISENGAGED)), 3),
+    }
+
   # Offroad home and A1M settings.
   ui_state.started = False
   ui_state.CP = CarParams(passive=True, dashcamOnly=True)
   for _ in range(3):
-    next(frames)
+    step()
     home.render(rect)
   capture("home")
   for _ in range(3):
-    next(frames)
+    step()
     settings._current_panel = PanelType.A1M
     settings.render(rect)
   capture("settings")
@@ -278,17 +292,22 @@ def run(output: Path | None, background: Path | None, sample: dict):
   set_sm(active=False, enabled=False)
   ui_state.CP = CarParams(passive=True, dashcamOnly=True)
   for _ in range(6):
-    next(frames)
+    step()
     draw_drive()
   with patch.object(instruments.indicator, "render") as indicator, \
        patch.object(instruments.wheel, "render_steering_wheel") as wheel, \
        patch.object(instruments.torque, "render") as torque, \
-       patch.object(instruments.confidence, "render") as confidence:
+       patch.object(instruments.confidence, "render") as confidence, \
+       patch.object(overlay_module, "gui_label", wraps=overlay_module.gui_label) as badge:
     draw_drive()
     indicator.assert_not_called()
     wheel.assert_not_called()
     torque.assert_not_called()
     confidence.assert_not_called()
+    passive_text = overlay_module.tr("Passive only")
+    self_badge_calls = [call.args[1] for call in badge.call_args_list if len(call.args) > 1]
+    if passive_text not in self_badge_calls:
+      raise RuntimeError("passive badge was not rendered")
   capture("passive")
 
   # Active, engaged turn with a lead: wheel, torque bar, long indicator, confidence and DM.
@@ -299,7 +318,7 @@ def run(output: Path | None, background: Path | None, sample: dict):
   ui_state.CP = CarParams(passive=False, dashcamOnly=False, maxLateralAccel=3.0)
   ui_state.status = UIStatus.ENGAGED
   for _ in range(35):
-    next(frames)
+    step()
     draw_drive()
   with patch.object(instruments.indicator, "render", wraps=instruments.indicator.render) as indicator, \
        patch.object(instruments.wheel, "render_steering_wheel", wraps=instruments.wheel.render_steering_wheel) as wheel, \
@@ -314,23 +333,37 @@ def run(output: Path | None, background: Path | None, sample: dict):
     raise RuntimeError("steering usage bar did not animate")
   if not instruments.indicator._has_lead:
     raise RuntimeError("longitudinal lead indicator was not populated")
+  engaged_weights = status_weights()
+  if engaged_weights[UIStatus.ENGAGED.name] < 0.95:
+    raise RuntimeError(f"engaged styling did not settle: {engaged_weights}")
   capture("active_engaged")
+  evidence["active_engaged"]["status_weights"] = engaged_weights
 
   # Steering override state keeps the active instruments visible.
   set_sm(active=False, enabled=True, steering_pressed=True, steering_angle=-35.0)
   ui_state.status = UIStatus.OVERRIDE
   for _ in range(12):
-    next(frames)
+    step()
     draw_drive()
+  override_weights = status_weights()
+  if override_weights[UIStatus.OVERRIDE.name] < 0.9:
+    raise RuntimeError(f"override styling did not settle: {override_weights}")
   capture("active_override")
+  evidence["active_override"]["status_weights"] = override_weights
 
   # Disengaged active profile (not passive) still renders the 3X controls dimmed.
   set_sm(active=False, enabled=False, steering_angle=0.0)
   ui_state.status = UIStatus.DISENGAGED
   for _ in range(12):
-    next(frames)
+    step()
     draw_drive()
+  disengaged_weights = status_weights()
+  if disengaged_weights[UIStatus.DISENGAGED.name] < 0.9:
+    raise RuntimeError(f"disengaged styling did not settle: {disengaged_weights}")
+  if disengaged_weights[UIStatus.ENGAGED.name] >= engaged_weights[UIStatus.ENGAGED.name]:
+    raise RuntimeError("engaged styling did not clear after disengagement")
   capture("active_disengaged")
+  evidence["active_disengaged"]["status_weights"] = disengaged_weights
 
   # Alert matrix: small, mid, full, and FCW HUD state.
   alert_cases = [
@@ -344,9 +377,12 @@ def run(output: Path | None, background: Path | None, sample: dict):
   for name, size, status, text1, text2, hud_alert in alert_cases:
     set_sm(active=True, enabled=True, alert_size=size, alert_status=status,
            alert_text1=text1, alert_text2=text2, hud_alert=hud_alert)
-    for _ in range(8):
-      next(frames)
-      draw_drive()
+    with patch.object(alerts, "render", wraps=alerts.render) as alert_render:
+      for _ in range(8):
+        step()
+        draw_drive()
+      if alert_render.call_count != 8:
+        raise RuntimeError(f"alert renderer call count unexpected for {name}: {alert_render.call_count}")
     alert = get_alert(sm)
     if alert is None or alert.text1 != text1:
       raise RuntimeError(f"alert renderer did not receive {name}")
@@ -356,15 +392,46 @@ def run(output: Path | None, background: Path | None, sample: dict):
   set_sm(active=True, enabled=True, alert_size="mid", alert_status="userPrompt",
          alert_text1="BRAKE!", alert_text2="Front Assist", hud_alert=1)
   for _ in range(4):
-    next(frames)
+    step()
     draw_drive()
   with patch.object(instruments.indicator, "render") as indicator, \
        patch.object(instruments.wheel, "render_steering_wheel") as wheel, \
-       patch.object(instruments.torque, "render") as torque:
+       patch.object(instruments.torque, "render") as torque, \
+       patch.object(instruments.confidence, "render") as confidence, \
+       patch.object(instruments.driver, "render") as driver:
     draw_drive()
     indicator.assert_not_called()
     wheel.assert_not_called()
     torque.assert_not_called()
+    confidence.assert_not_called()
+    driver.assert_not_called()
+
+  # Navigation narrows the content area; TorqueBar must stay inside it.
+  set_sm(active=True, enabled=True)
+  ui_state.CP = CarParams(passive=False, dashcamOnly=False, maxLateralAccel=3.0)
+  ui_state.navigation_enabled = True
+  ui_state.nav_destination_set = True
+  with patch.object(overlay_module, "navigation_capable", return_value=True), \
+       patch("openpilot.selfdrive.ui.mici.onroad.navigation.NavigationPanel._update_state", lambda _self: None):
+    for _ in range(3):
+      step()
+      draw_drive()
+    with patch.object(instruments.torque, "render", wraps=instruments.torque.render) as torque, \
+         patch.object(instruments.navigation, "render", wraps=instruments.navigation.render) as navigation:
+      draw_drive()
+      torque.assert_called_once()
+      navigation.assert_called_once()
+      torque_rect = torque.call_args.args[0]
+      nav_rect = navigation.call_args.args[0]
+      if abs(torque_rect.width - (rect.width - 261)) > 0.1:
+        raise RuntimeError(f"torque bar overlaps navigation panel: {torque_rect.width}")
+      if abs(nav_rect.width - 261) > 0.1:
+        raise RuntimeError(f"navigation panel width unexpected: {nav_rect.width}")
+  capture("active_navigation")
+  evidence["active_navigation"]["torque_width"] = int(rect.width - 261)
+  evidence["active_navigation"]["navigation_width"] = 261
+  ui_state.navigation_enabled = False
+  ui_state.nav_destination_set = False
 
   instruments.close()
   gui_app.close()
