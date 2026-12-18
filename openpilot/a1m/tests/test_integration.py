@@ -11,6 +11,7 @@ from jetlink.openpilot.testing import check_adapter, check_fallback, check_seam
 from openpilot.a1m import jetlink_adapter as link
 from openpilot.a1m.device.preflight import blockers, CHECKS, REQUIRED_AGNOS
 from openpilot.a1m.integration.settings import navigation_capable, set_link
+from openpilot.a1m.integration.startup import startup_registered
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -102,6 +103,17 @@ class TestA1M(unittest.TestCase):
       p.get_bool.return_value = False
       settings.A1mLayout.write("A1mHarness", 1)
       p.put.assert_not_called()
+
+  def test_a1m_unregistered_startup_gate(self):
+    p = Mock()
+    p.get.return_value = "UnregisteredDevice"
+    p.get_bool.return_value = False
+    self.assertFalse(startup_registered(p, "UnregisteredDevice"))
+    p.get_bool.return_value = True
+    self.assertTrue(startup_registered(p, "UnregisteredDevice"))
+    p.get.return_value = "registered-dongle"
+    p.get_bool.return_value = False
+    self.assertTrue(startup_registered(p, "UnregisteredDevice"))
 
   def test_deployment_block(self):
     inventory = dict.fromkeys(CHECKS, True)
