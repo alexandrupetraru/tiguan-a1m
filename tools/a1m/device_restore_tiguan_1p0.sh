@@ -80,7 +80,7 @@ fi
 rm -f /data/tiguan-a1m-staged
 rm -rf /data/params/d_tmp
 tar -xzf "$BACKUP/params.tar.gz" -C /data
-rm -f /data/params/d/A1mVehicle /data/params/d/A1mHarness
+rm -f /data/params/d/A1mVehicle /data/params/d/A1mHarness /data/params/d/A1mDevice
 
 rm -rf "$REPO/panda/board/obj"
 mkdir -p "$REPO/panda/board/obj"
