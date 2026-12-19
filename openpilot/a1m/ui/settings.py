@@ -25,7 +25,7 @@ class A1mLayout(Widget):
                                         lambda: tr("Select manually when the car cannot be identified."),
                                         [lambda: tr("Auto"), "Tiguan Mk3"], 0, 280,
                                         callback=lambda i: self.write("A1mVehicle", i))
-    self.link = multiple_button_item("Jetlink", lambda: tr("External inference in passive mode. USB and iOS turn off ADB."),
+    self.link = multiple_button_item("Jetlink", lambda: tr("External inference. Swaps only while disengaged. USB and iOS turn off ADB."),
                                      [lambda: tr("Off"), "USB", "iPhone / iPad"], 0, 280, callback=lambda i: set_link(p, i))
     self.harness = multiple_button_item(lambda: tr("Tiguan harness"),
                                         lambda: tr("Gateway enables controls; Camera is receive only. Takes effect at next start."),

@@ -1,5 +1,8 @@
-"""Jetlink API 4 for passive A1M sessions. Adapted from alexandrupetraru/openpilot
+"""Jetlink API 4 for A1M sessions. Adapted from alexandrupetraru/openpilot
 and zoompilot (MIT, Zeph Leggett). Keep manager imports standard-library only.
+
+The external big model joins only while nothing is in control and hands back
+locally on a lost or lagging link.
 """
 from __future__ import annotations
 

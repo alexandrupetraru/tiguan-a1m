@@ -162,6 +162,12 @@ class TestA1M(unittest.TestCase):
     keys = (ROOT / "openpilot/common/params_keys.h").read_text()
     self.assertIn('{"A1mRadarAssistMode", {PERSISTENT, INT, "0"}}', keys)
 
+  def test_jetlink_attaches_on_active_gateway_sessions(self):
+    modeld = (ROOT / "openpilot/selfdrive/modeld/modeld.py").read_text()
+    self.assertNotIn("session.passive", modeld)
+    self.assertIn("jetlink_adapter.prepare(CHESTNUT)", modeld)
+    self.assertIn("jetlink_adapter.attach(model, small_model, cam_w, cam_h)", modeld)
+
 
 class TestA1MNavigation(unittest.TestCase):
   def test_mapbox_token_file(self):

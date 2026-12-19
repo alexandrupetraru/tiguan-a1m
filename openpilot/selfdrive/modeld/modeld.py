@@ -256,6 +256,10 @@ def main(demo=False):
 
   gc.disable()
 
+  # Jetlink: the GPU init it does here spawns a thread that must not inherit
+  # modeld's realtime priority; modeld goes realtime only after the models load.
+  jetlink_adapter.prepare(CHESTNUT)
+
   # visionipc clients
   while True:
     available_streams = VisionIpcClient.available_streams("camerad", block=False)
@@ -312,16 +316,15 @@ def main(demo=False):
     model = small_model
   assert model is not None
   params.put_bool("ChestnutLoading", False)
+
+  # The model that drives: `model`, or with Jetlink on its joining model, which
+  # drives as small_model until the large model is there and swaps only while
+  # nothing is in control.
+  unjoined = model
+  model = jetlink_adapter.attach(model, small_model, cam_w, cam_h)
+  joined_model = model if model is not unjoined else None
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
 
-  joined_model = None
-  if jetlink_adapter.link_on() and not CHESTNUT and not demo:
-    session = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
-    if session.passive and jetlink_adapter.prepare(CHESTNUT):
-      unjoined = model
-      model = jetlink_adapter.attach(model, small_model, cam_w, cam_h)
-      if model is not unjoined:
-        joined_model = model
   config_realtime_process(7, 54)
 
   # messaging
