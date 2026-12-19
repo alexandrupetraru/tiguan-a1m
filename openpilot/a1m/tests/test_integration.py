@@ -157,6 +157,10 @@ class TestA1M(unittest.TestCase):
     self.assertIn("export ATHENA_HOST=wss://athena.konik.ai", script)
     self.assertIn("exec ./launch_chffrplus.sh", script)
 
+  def test_radar_assist_param_registered(self):
+    keys = (ROOT / "openpilot/common/params_keys.h").read_text()
+    self.assertIn('{"A1mRadarAssistMode", {PERSISTENT, INT, "0"}}', keys)
+
 
 class TestA1MNavigation(unittest.TestCase):
   def test_mapbox_token_file(self):
