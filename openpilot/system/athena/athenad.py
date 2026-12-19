@@ -168,6 +168,18 @@ def strip_zst_extension(fn: str) -> str:
   return fn
 
 
+def resolve_upload_path(fn: str) -> str | None:
+  path = os.path.join(Paths.log_root(), fn)
+  if os.path.exists(path):
+    return path
+  if not fn.endswith('.zst') and os.path.exists(path + '.zst'):
+    return path + '.zst'
+  if fn.endswith('.zst') and os.path.exists(strip_zst_extension(path)):
+    # Keep the virtual .zst path so _do_upload compresses the uncompressed source.
+    return path
+  return None
+
+
 class AbortTransferException(Exception):
   pass
 
@@ -693,8 +705,8 @@ def uploadFilesToUrls(files_data: list[UploadFileDict]) -> UploadFilesToUrlRespo
   items: list[UploadItemDict] = []
   failed: list[str] = []
   for file in files:
-    path = os.path.join(Paths.log_root(), file.fn)
-    if not os.path.exists(path) and not os.path.exists(strip_zst_extension(path)):
+    path = resolve_upload_path(file.fn)
+    if path is None:
       failed.append(file.fn)
       continue
 

@@ -318,6 +318,22 @@ class TestAthenadMethods(OpenpilotTestCase):
     assert resp['items'][0].get('id') is not None
     assert athenad.upload_queue.qsize() == 1
 
+  def test_upload_file_to_url_zst_alias(self, host):
+    fn = self._create_file('rlog.zst')
+
+    resp = dispatcher["uploadFileToUrl"]("rlog", f"{host}/rlog.zst", {})
+    assert resp['enqueued'] == 1
+    assert 'failed' not in resp
+    assert resp['items'][0]['path'] == fn
+
+  def test_upload_file_to_url_compress_alias(self, host):
+    fn = self._create_file('rlog')
+
+    resp = dispatcher["uploadFileToUrl"]("rlog.zst", f"{host}/rlog.zst", {})
+    assert resp['enqueued'] == 1
+    assert 'failed' not in resp
+    assert resp['items'][0]['path'] == fn + '.zst'
+
   def test_upload_file_to_url_duplicate(self, host):
     self._create_file('qlog.zst')
 
