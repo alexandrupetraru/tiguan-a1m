@@ -7,6 +7,7 @@ import numpy as np
 from opendbc.car import structs
 from opendbc.car.volkswagen.values import VolkswagenFlags
 from openpilot.a1m.radar_assist import BRIDGE_S, Mode, PlannerAssist, RADAR_ONLY_A_MIN, RadarAssist
+from openpilot.a1m.radar_assist.evidenced import WEATHER_MS, message_fresh, update_weather
 from openpilot.a1m.radar_assist.mode import read_mode
 from openpilot.a1m.radar_assist.weather import RAIN_HOLD_S, WeatherTracker
 from openpilot.cereal import messaging
@@ -256,6 +257,31 @@ class TestRadarFusion(unittest.TestCase):
     self.assertEqual(weather.update(10.0 + RAIN_HOLD_S - 0.1, False, True, False, False), (False, True))
     self.assertEqual(weather.update(10.0 + RAIN_HOLD_S + 0.1, True, True, False, False), (True, False))
     self.assertEqual(weather.update(100.0, False, True, False, False), (False, False))
+
+  def test_weather_freshness_uses_parser_timestamps(self):
+    now = 100.0
+    parser = SimpleNamespace(
+      ts_nanos={
+        "Licht_hinten_01": {"LH_Nebelschluss_aktiv": int((now - 0.1) * 1e9)},
+        "Gateway_72": {"Wischer_vorne_aktiv": int((now - WEATHER_MS / 1000.0 - 0.1) * 1e9)},
+      },
+      vl={
+        "Licht_hinten_01": {"LH_Nebelschluss_aktiv": 1.0},
+        "Gateway_72": {"Wischer_vorne_aktiv": 1.0},
+      },
+    )
+    weather = WeatherTracker()
+    self.assertTrue(message_fresh(parser, "Licht_hinten_01", now))
+    self.assertFalse(message_fresh(parser, "Gateway_72", now))
+    self.assertEqual(update_weather(parser, weather, now), (True, False))
+
+    parser.ts_nanos["Licht_hinten_01"]["LH_Nebelschluss_aktiv"] = 0
+    parser.ts_nanos["Gateway_72"]["Wischer_vorne_aktiv"] = int((now - 0.05) * 1e9)
+    self.assertFalse(message_fresh(parser, "Licht_hinten_01", now))
+    self.assertEqual(update_weather(parser, weather, now), (False, True))
+
+    parser.ts_nanos.pop("Gateway_72")
+    self.assertFalse(message_fresh(parser, "Gateway_72", now))
 
   def test_status_event_round_trip(self):
     msg = messaging.new_message("customReserved1")

@@ -17,6 +17,24 @@ from openpilot.selfdrive.pandad.pandad_api_impl import can_capnp_to_list
 WEATHER_MS = 1000
 
 
+def message_fresh(parser: CANParser, message: str, now_s: float, limit_ms: float = WEATHER_MS) -> bool:
+  """Check a parsed message against the monotonic timestamp in CANParser.ts_nanos."""
+  last_ns = max(parser.ts_nanos.get(message, {}).values(), default=0)
+  return last_ns > 0 and 0 <= now_s - last_ns * 1e-9 <= limit_ms / 1000.0
+
+
+def update_weather(parser: CANParser, weather: WeatherTracker, now_s: float) -> tuple[bool, bool]:
+  fog_fresh = message_fresh(parser, "Licht_hinten_01", now_s)
+  wiper_fresh = message_fresh(parser, "Gateway_72", now_s)
+  return weather.update(
+    now_s,
+    fog_fresh,
+    bool(parser.vl["Licht_hinten_01"]["LH_Nebelschluss_aktiv"]) if fog_fresh else False,
+    wiper_fresh,
+    bool(parser.vl["Gateway_72"]["Wischer_vorne_aktiv"]) if wiper_fresh else False,
+  )
+
+
 def main() -> None:
   config_realtime_process(5, Priority.CTRL_LOW)
   params = Params()
@@ -59,15 +77,7 @@ def main() -> None:
     if now >= next_publish:
       ev = tracker.evidence
       ev.can_valid = bool(ext.can_valid)
-      fog_fresh = pt.fresh("Licht_hinten_01", WEATHER_MS)
-      wiper_fresh = pt.fresh("Gateway_72", WEATHER_MS)
-      ev.rear_fog, ev.wipers = weather.update(
-        now,
-        fog_fresh,
-        bool(pt.vl["Licht_hinten_01"]["LH_Nebelschluss_aktiv"]) if fog_fresh else False,
-        wiper_fresh,
-        bool(pt.vl["Gateway_72"]["Wischer_vorne_aktiv"]) if wiper_fresh else False,
-      )
+      ev.rear_fog, ev.wipers = update_weather(pt, weather, now)
 
       msg = messaging.new_message("customReserved0")
       msg.valid = True
