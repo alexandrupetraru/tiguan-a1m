@@ -154,6 +154,15 @@ class TestRadarFusion(unittest.TestCase):
     self.assertAlmostEqual(rd.radar_state.leadOne.dRel, 28.0)
     self.assertTrue(rd.radar_state.leadOne.radar)
 
+  def test_edge_or_shoulder_lead_is_not_radar_amplified(self):
+    for y_rel in (-1.01, 1.01):
+      rd = FakeRadarD()
+      assist = RadarAssist(cp(), Params(int(Mode.ASSIST)))
+      assist.update(rd, SM(model(y=-y_rel), evidence()))
+      self.assertEqual(assist.status["state"], 1)
+      self.assertFalse(assist.status["applied"])
+      self.assertFalse(rd.radar_state.leadOne.present)
+
   def test_shadow_computes_but_does_not_change_radar_state(self):
     rd = FakeRadarD()
     rd.radar_state.leadOne.present = True

@@ -18,6 +18,7 @@ PATH_TOL = 1.0
 PATH_X0_MIN, PATH_X0_MAX = 5.0, 15.0
 LEAD_ACCEL_TAU = 1.5
 EVIDENCE_STALE_S = 0.15
+MATCH_MAX_LATERAL = 1.0
 
 STATE_UNAVAILABLE = 0
 STATE_VISION_ONLY = 1
@@ -221,7 +222,11 @@ class RadarAssist:
       vision_v = leading_vision["vRel"]
       dist_tol = max(5.0, 0.25 * max(vision_d, 0.0))
       lead_speed = max(0.0, rd.v_ego + float(ev.vRel))
-      if abs(float(ev.dRel) - vision_d) <= dist_tol and (abs(float(ev.vRel) - vision_v) < 10.0 or lead_speed > 3.0):
+      if (
+        abs(float(leading_vision["yRel"])) <= MATCH_MAX_LATERAL
+        and abs(float(ev.dRel) - vision_d) <= dist_tol
+        and (abs(float(ev.vRel) - vision_v) < 10.0 or lead_speed > 3.0)
+      ):
         meta.camera_t = self.t
         meta.bias_d = min(0.0, vision_d - float(ev.dRel))
         meta.bias_v = min(0.0, vision_v - float(ev.vRel))

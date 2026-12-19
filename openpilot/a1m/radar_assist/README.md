@@ -36,7 +36,8 @@ The mode is stored in `A1mRadarAssistMode` and can change only offroad.
 ## Invariants
 
 - Camera selects the target. Radar cannot create a matched lead without a
-  plausible camera match.
+  plausible camera match, and radar does not amplify a lead the model places
+  more than 1 m outside the ego-lane corridor.
 - Matched fusion is never less cautious than the stock vision lead.
 - A camera gap is bridged for at most 2 seconds on the same stable track.
 - Radar-only requires age, observed motion, weather/far-range eligibility,
