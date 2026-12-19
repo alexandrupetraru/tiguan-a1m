@@ -155,6 +155,7 @@ class TestA1M(unittest.TestCase):
     script = (ROOT / "launch_openpilot.sh").read_text()
     self.assertIn("export API_HOST=https://api.konik.ai/", script)
     self.assertIn("export ATHENA_HOST=wss://athena.konik.ai", script)
+    self.assertIn("export UPLOADER_SKIP_PREFIXES=crash/", script)
     self.assertIn("exec ./launch_chffrplus.sh", script)
 
   def test_radar_assist_param_registered(self):

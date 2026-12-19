@@ -163,6 +163,15 @@ class TestUploader(UploaderTestCase):
     upload_candidates = {candidate[2] for candidate in uploader.list_upload_files(metered=False)}
     assert upload_candidates.isdisjoint(map(str, f_paths)), "Uploaded file selected again"
 
+  def test_skip_upload_prefixes(self, mocker):
+    mocker.patch("openpilot.system.loggerd.uploader.UPLOAD_SKIP_PREFIXES", ("crash/",))
+    skipped = self.make_file_with_data("crash", "00000005--4c4e99b08b", .01)
+    selected = self.make_file_with_data(self.seg_dir, "qlog", .01)
+    uploader = Uploader("0000000000000000", Paths.log_root())
+    upload_candidates = {candidate[2] for candidate in uploader.list_upload_files(metered=False)}
+    assert str(skipped) not in upload_candidates, "Skipped prefix selected for upload"
+    assert str(selected) in upload_candidates, "Enabled prefix was not selected"
+
   def test_clear_locks_on_startup(self, mocker):
     f_paths = self.gen_files(lock=True, boot=False)
     locks_cleared = threading.Event()

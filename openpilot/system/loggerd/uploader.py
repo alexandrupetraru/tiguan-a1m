@@ -32,6 +32,7 @@ MAX_UPLOAD_SIZES = {
 allow_sleep = bool(int(os.getenv("UPLOADER_SLEEP", "1")))
 force_wifi = os.getenv("FORCEWIFI") is not None
 fake_upload = os.getenv("FAKEUPLOAD") is not None
+UPLOAD_SKIP_PREFIXES = tuple(p for p in os.getenv("UPLOADER_SKIP_PREFIXES", "").split(",") if p)
 
 
 class FakeRequest:
@@ -102,6 +103,8 @@ class Uploader:
       for name in sorted(names, key=lambda n: self.immediate_priority.get(n, 1000)):
         key = os.path.join(logdir, name)
         fn = os.path.join(path, name)
+        if key.startswith(UPLOAD_SKIP_PREFIXES):
+          continue
         # skip files already uploaded
         try:
           ctime = os.path.getctime(fn)
