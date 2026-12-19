@@ -151,6 +151,12 @@ class TestA1M(unittest.TestCase):
     self.assertIn('sudo -n bash jetlink/comma/jetlink-root.sh boot /data/params/d/JetlinkLink &', script)
     self.assertIn('sudo chgrp audio /dev/snd/*C*', script)
 
+  def test_konik_stable_launch_environment(self):
+    script = (ROOT / "launch_openpilot.sh").read_text()
+    self.assertIn("export API_HOST=https://api.konik.ai/", script)
+    self.assertIn("export ATHENA_HOST=wss://athena.konik.ai", script)
+    self.assertIn("exec ./launch_chffrplus.sh", script)
+
 
 class TestA1MNavigation(unittest.TestCase):
   def test_mapbox_token_file(self):
