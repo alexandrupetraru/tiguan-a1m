@@ -6,6 +6,7 @@ from opendbc.car.structs import car
 from openpilot.common.params import Params
 from openpilot.common.hardware import PC, COMMA_HARDWARE, HARDWARE
 from openpilot.a1m import jetlink_adapter
+from openpilot.a1m import radar_assist
 from openpilot.a1m.integration.settings import navigation_capable
 from openpilot.a1m.integration.owner import RestartingPythonProcess
 from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
@@ -66,6 +67,9 @@ def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
+def a1m_radar_assist(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return radar_assist.should_run(started, params, CP)
+
 def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("IsLiveStreaming")
 
@@ -117,6 +121,7 @@ procs = [
   PythonProcess("pigeond", "openpilot.system.ubloxd.pigeond", ublox, enabled=COMMA_HARDWARE),
   PythonProcess("plannerd", "openpilot.selfdrive.controls.plannerd", not_long_maneuver),
   PythonProcess("maneuversd", "openpilot.tools.longitudinal_maneuvers.maneuversd", long_maneuver),
+  PythonProcess("a1m_radar_evidenced", "openpilot.a1m.radar_assist.evidenced", a1m_radar_assist),
   PythonProcess("lateral_maneuversd", "openpilot.tools.lateral_maneuvers.lateral_maneuversd", lat_maneuver),
   PythonProcess("radard", "openpilot.selfdrive.controls.radard", only_onroad),
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),

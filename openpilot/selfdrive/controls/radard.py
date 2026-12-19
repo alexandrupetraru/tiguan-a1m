@@ -12,6 +12,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL, Priority, config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.simple_kalman import KF1D
+from openpilot.a1m import radar_assist
 
 
 # Default lead acceleration decay set to 50% at 1s
@@ -190,6 +191,7 @@ class RadarD:
     self.radar_state_valid = False
 
     self.ready = False
+    self.assist = None
 
   def update(self, sm: messaging.SubMaster, rr: car.RadarData):
     self.ready = sm.seen['modelV2']
@@ -240,6 +242,8 @@ class RadarD:
 
       self.radar_state.leadOne = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x, low_speed_override=True)
       self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, self.lead_prob_filters[1].x, low_speed_override=False)
+    if self.assist is not None:
+      self.assist.update(self, sm)
 
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None
@@ -248,6 +252,8 @@ class RadarD:
     radar_msg.valid = self.radar_state_valid
     radar_msg.radarState = self.radar_state
     pm.send("radarState", radar_msg)
+    if self.assist is not None:
+      self.assist.publish(pm, self.radar_state_valid)
 
 
 # fuses camera and radar data for best lead detection
@@ -260,10 +266,18 @@ def main() -> None:
   cloudlog.info("radard got CarParams")
 
   # *** setup messaging
-  sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'], poll='modelV2')
-  pm = messaging.PubMaster(['radarState'])
+  optional_services = radar_assist.input_services(CP)
+  sm = messaging.SubMaster(
+    ['modelV2', 'carState', 'radarTracks'] + optional_services,
+    poll='modelV2',
+    ignore_alive=optional_services,
+    ignore_avg_freq=optional_services,
+    ignore_valid=optional_services,
+  )
+  pm = messaging.PubMaster(['radarState'] + radar_assist.output_services(CP))
 
   RD = RadarD(CP.radarDelay)
+  RD.assist = radar_assist.make_radar_assist(CP)
 
   while 1:
     sm.update()

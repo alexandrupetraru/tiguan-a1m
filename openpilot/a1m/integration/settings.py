@@ -27,3 +27,8 @@ def set_link(params, index):
     params.put_bool("AdbEnabled", False, block=True)
   params.put("JetlinkLink", index, block=True)
   return True
+
+
+def set_radar_assist_mode(params, index):
+  from openpilot.a1m.radar_assist import set_mode
+  return set_mode(params, index)

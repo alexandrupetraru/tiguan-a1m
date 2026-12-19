@@ -1,0 +1,94 @@
+"""A1M process that converts factory ACC_19 range and weather CAN into radar evidence."""
+
+import time
+
+import openpilot.cereal.messaging as messaging
+from opendbc.can import CANParser
+from opendbc.car import Bus, structs
+from opendbc.car.volkswagen.lead_observer import ACC_LEAD_ADDR
+from opendbc.car.volkswagen.values import DBC, CanBus
+from openpilot.a1m.radar_assist.mode import should_run
+from openpilot.a1m.radar_assist.tracking import EvidenceTracker
+from openpilot.a1m.radar_assist.weather import WeatherTracker
+from openpilot.common.params import Params
+from openpilot.common.realtime import Priority, Ratekeeper, config_realtime_process
+from openpilot.selfdrive.pandad.pandad_api_impl import can_capnp_to_list
+
+WEATHER_MS = 1000
+
+
+def main() -> None:
+  config_realtime_process(5, Priority.CTRL_LOW)
+  params = Params()
+  CP = messaging.log_from_bytes(params.get("CarParams", block=True), structs.CarParams)
+  if not should_run(True, params, CP):
+    return
+
+  ext = CANParser(DBC[CP.carFingerprint][Bus.pt], [("ACC_19", float("nan"))], CanBus(CP).ext)
+  pt = CANParser(
+    DBC[CP.carFingerprint][Bus.pt],
+    [("Licht_hinten_01", float("nan")), ("Gateway_72", float("nan"))],
+    CanBus(CP).pt,
+  )
+  sock = messaging.sub_sock("can", timeout=20)
+  sm = messaging.SubMaster(["carState"], poll="carState")
+  pm = messaging.PubMaster(["customReserved0"])
+
+  tracker = EvidenceTracker()
+  weather = WeatherTracker()
+  rk = Ratekeeper(100, print_delay_threshold=None)
+  last_acc_mono = 0.0
+  next_publish = 0.0
+
+  while True:
+    sm.update(0)
+    raws = messaging.drain_sock_raw(sock, wait_for_one=False)
+    if raws:
+      can_list = can_capnp_to_list(raws)
+      updated = ext.update(can_list)
+      pt.update(can_list)
+      if ACC_LEAD_ADDR in updated:
+        t = ext.ts_nanos["ACC_19"]["Lead_Distance"] * 1e-9
+        tracker.update(t, ext.vl["ACC_19"]["Lead_Distance"], sm["carState"].vEgo)
+        last_acc_mono = time.monotonic()
+
+    now = time.monotonic()
+    if now - last_acc_mono > tracker.stale_after():
+      tracker.mark_stale()
+
+    if now >= next_publish:
+      ev = tracker.evidence
+      ev.can_valid = bool(ext.can_valid)
+      fog_fresh = pt.fresh("Licht_hinten_01", WEATHER_MS)
+      wiper_fresh = pt.fresh("Gateway_72", WEATHER_MS)
+      ev.rear_fog, ev.wipers = weather.update(
+        now,
+        fog_fresh,
+        bool(pt.vl["Licht_hinten_01"]["LH_Nebelschluss_aktiv"]) if fog_fresh else False,
+        wiper_fresh,
+        bool(pt.vl["Gateway_72"]["Wischer_vorne_aktiv"]) if wiper_fresh else False,
+      )
+
+      msg = messaging.new_message("customReserved0")
+      msg.valid = True
+      out = msg.customReserved0
+      out.schemaVersion = 1
+      out.present = bool(ev.present)
+      out.fresh = bool(ev.fresh)
+      out.canValid = bool(ev.can_valid)
+      out.trackId = int(ev.track_id)
+      out.dRel = float(ev.d_rel)
+      out.vRel = float(ev.v_rel)
+      out.trackAge = float(ev.track_age)
+      out.movingFor = float(ev.moving_for)
+      out.radarTimeNs = int(ev.radar_time_ns)
+      out.rearFog = bool(ev.rear_fog)
+      out.wipers = bool(ev.wipers)
+      pm.send("customReserved0", msg)
+      next_publish = now + 0.05
+
+    rk.keep_time()
+
+
+if __name__ == "__main__":
+  main()

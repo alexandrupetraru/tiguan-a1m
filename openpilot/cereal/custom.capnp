@@ -11,9 +11,39 @@ $Cxx.namespace("cereal");
 # DON'T change the identifier (e.g. @0x81c2f05a394cf4af)
 
 struct CustomReserved0 @0x81c2f05a394cf4af {
+  # A1M radar evidence derived from the Tiguan's factory ACC_19 target and weather CAN.
+  schemaVersion @0 :UInt16 = 1;
+  present @1 :Bool;
+  fresh @2 :Bool;
+  canValid @3 :Bool;
+  trackId @4 :Int32 = -1;
+  dRel @5 :Float32;       # m, radar reference offset removed
+  vRel @6 :Float32;       # m/s, positive receding
+  trackAge @7 :Float32;   # s
+  movingFor @8 :Float32;  # s observed moving at or above the qualification speed
+  radarTimeNs @9 :UInt64;
+  rearFog @10 :Bool;
+  wipers @11 :Bool;
 }
 
 struct CustomReserved1 @0xaedffd8f31e7b55d {
+  # A1M radar-assist state. Published by radard for route evidence and shadow mode.
+  schemaVersion @0 :UInt16 = 1;
+  mode @1 :UInt8;
+  state @2 :UInt8;       # 0 unavailable, 1 vision only, 2 matched, 3 bridge, 4 radar only
+  applied @3 :Bool;      # true when the fused lead replaced radarState.leadOne
+  radarPresent @4 :Bool;
+  radarTrackId @5 :Int32 = -1;
+  radarAge @6 :Float32;
+  radarDRel @7 :Float32;
+  radarVRel @8 :Float32;
+  visionLeadPresent @9 :Bool;
+  fusedLeadPresent @10 :Bool;
+  fusedDRel @11 :Float32;
+  fusedVRel @12 :Float32;
+  radarOnlyLimited @13 :Bool;
+  rearFog @14 :Bool;
+  wipers @15 :Bool;
 }
 
 struct CustomReserved2 @0xf35cc4560bbf6ec2 {
