@@ -29,6 +29,6 @@ def set_link(params, index):
   return True
 
 
-def set_radar_assist_mode(params, index):
+def set_lead_status_mode(params, index):
   from openpilot.a1m.radar_assist import set_mode
   return set_mode(params, index)

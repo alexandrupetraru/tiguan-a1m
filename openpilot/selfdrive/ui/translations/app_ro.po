@@ -890,3 +890,23 @@ msgstr "Selectează Tiguan Mk3 pentru comenzile gateway"
 #: openpilot/a1m/ui/settings.py
 msgid "Camera: receive only"
 msgstr "Cameră: doar recepție"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Lead status"
+msgstr "Vehiculul din față"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Tiguan gateway only. Log records VW distance. Display also shows when the camera loses a matched lead. Neither changes driving."
+msgstr "Doar pentru Tiguan cu gateway. Jurnal salvează distanța indicată de VW. Afișare arată și când camera pierde un vehicul urmărit. Niciun mod nu schimbă comenzile mașinii."
+
+#: openpilot/a1m/ui/settings.py
+msgid "Log"
+msgstr "Jurnal"
+
+#: openpilot/a1m/ui/settings.py
+msgid "Display"
+msgstr "Afișare"
+
+#: openpilot/a1m/ui/overlay.py
+msgid "Lead unconfirmed"
+msgstr "Vehicul neconfirmat"

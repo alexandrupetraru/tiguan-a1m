@@ -1,4 +1,4 @@
-"""Replay every recorded Tiguan ride through Off, Shadow and Assist production control classes."""
+"""Compare stock controls with the archived Shadow and Assist modes (eb6469c20) on recorded Tiguan rides offline."""
 
 import argparse
 import json
@@ -16,8 +16,6 @@ from opendbc.car.volkswagen.interface import CarInterface
 from opendbc.car.volkswagen.lead_observer import ACC_LEAD_ADDR, ACC_LEAD_STALE_S
 from opendbc.car.volkswagen.tiguan import apply_manual_profile
 from opendbc.car.volkswagen.values import CAR, DBC, CanBus
-from openpilot.a1m.radar_assist import Mode, PlannerAssist, RADAR_ONLY_A_MIN, RadarAssist
-from openpilot.a1m.radar_assist.mode import KEY
 from openpilot.a1m.radar_assist.tracking import EvidenceTracker
 from openpilot.a1m.radar_assist.weather import WeatherTracker
 from openpilot.cereal import log
@@ -25,6 +23,9 @@ from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA, RadarD
 from openpilot.tools.lib.logreader import LogReader
+from tools.a1m.replay.legacy_controls import LegacyLongitudinalPlanner, LegacyRadarD
+from tools.a1m.replay.legacy_radar import Mode, PlannerAssist, RADAR_ONLY_A_MIN, RadarAssist
+from tools.a1m.replay.legacy_radar.mode import KEY
 
 WEATHER_NS = 1_000_000_000
 STATE_MATCHED = 2
@@ -87,10 +88,8 @@ class ModeRuntime:
   def __init__(self, cp, mode: Mode):
     self.mode = mode
     self.params = ReplayParams(mode)
-    self.radar = RadarD(cp.radarDelay)
-    self.radar.assist = RadarAssist(cp, self.params) if mode != Mode.OFF else None
-    self.planner = LongitudinalPlanner(cp)
-    self.planner.assist = PlannerAssist(cp, self.params) if mode == Mode.ASSIST else None
+    self.radar = RadarD(cp.radarDelay) if mode == Mode.OFF else LegacyRadarD(cp.radarDelay, RadarAssist(cp, self.params))
+    self.planner = LegacyLongitudinalPlanner(cp, PlannerAssist(cp, self.params)) if mode == Mode.ASSIST else LongitudinalPlanner(cp)
     self.control = LongControl(cp)
     self.plan = None
     self.plan_time_ns = 0

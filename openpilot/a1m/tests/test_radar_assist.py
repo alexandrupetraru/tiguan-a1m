@@ -6,9 +6,9 @@ import numpy as np
 
 from opendbc.car import structs
 from opendbc.car.volkswagen.values import VolkswagenFlags
-from openpilot.a1m.radar_assist import BRIDGE_S, Mode, PlannerAssist, RADAR_ONLY_A_MIN, RadarAssist
+from tools.a1m.replay.legacy_radar import BRIDGE_S, Mode, PlannerAssist, RADAR_ONLY_A_MIN, RadarAssist
 from openpilot.a1m.radar_assist.evidenced import WEATHER_MS, message_fresh, update_weather
-from openpilot.a1m.radar_assist.mode import read_mode
+from openpilot.a1m.radar_assist.mode import Mode as StatusMode, read_mode
 from openpilot.a1m.radar_assist.weather import RAIN_HOLD_S, WeatherTracker
 from openpilot.cereal import messaging
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
@@ -294,7 +294,7 @@ class TestRadarFusion(unittest.TestCase):
     self.assertEqual(reader.which(), "customReserved1")
     self.assertEqual(reader.customReserved1.state, 2)
 
-  def test_real_radard_update_and_publish_hooks(self):
+  def test_radard_ignores_legacy_assist_and_only_publishes_stock_radar_state(self):
     model = messaging.new_message("modelV2").modelV2
     x = np.linspace(0.0, 200.0, 33).tolist()
     model.position.x, model.position.y = x, [0.0] * 33
@@ -315,15 +315,14 @@ class TestRadarFusion(unittest.TestCase):
     rd.assist = RadarAssist(cp(), Params(int(Mode.ASSIST)))
     rd.update(sm, structs.RadarData())
     self.assertTrue(rd.radar_state.leadOne.present)
-    self.assertTrue(rd.radar_state.leadOne.radar)
-    self.assertAlmostEqual(rd.radar_state.leadOne.dRel, 29.0)
+    self.assertFalse(rd.radar_state.leadOne.radar)
+    self.assertAlmostEqual(rd.radar_state.leadOne.dRel, 32.0, places=4)
 
     sent = {}
     pm = SimpleNamespace(send=lambda service, msg: sent.__setitem__(service, msg))
     rd.publish(pm)
     self.assertIn("radarState", sent)
-    self.assertIn("customReserved1", sent)
-    self.assertTrue(sent["customReserved1"].valid)
+    self.assertEqual(set(sent), {"radarState"})
 
 
 class FakePlannerSM:
@@ -362,14 +361,14 @@ class TestPlannerAuthority(unittest.TestCase):
 
   def test_mode_parsing_and_offroad_only_setting(self):
     p = Params("1")
-    self.assertEqual(read_mode(p), Mode.SHADOW)
+    self.assertEqual(read_mode(p), StatusMode.SHADOW)
     p.mode = "bad"
-    self.assertEqual(read_mode(p), Mode.OFF)
+    self.assertEqual(read_mode(p), StatusMode.OFF)
     p.mode = "0"
     self.assertFalse(self._set(p, 1))
     p.values["IsOffroad"] = True
     self.assertTrue(self._set(p, 2))
-    self.assertEqual(p.values["A1mRadarAssistMode"], 2)
+    self.assertEqual(p.values["A1mLeadStatusMode"], 2)
 
   @staticmethod
   def _set(params, index):
@@ -437,7 +436,7 @@ class _PlannerSM:
 
 
 class TestPlannerIntegration(unittest.TestCase):
-  def test_adapter_caps_only_mpc_candidate_before_minimum(self):
+  def test_stock_planner_keeps_braking_stop_and_fcw_despite_legacy_assist(self):
     planner = object.__new__(LongitudinalPlanner)
     planner.CP = cp()
     planner.mpc = _Mpc()
@@ -461,8 +460,9 @@ class TestPlannerIntegration(unittest.TestCase):
       patch("openpilot.selfdrive.controls.lib.longitudinal_planner.get_cruise_accel", return_value=1.0),
     ):
       planner.update(sm)
-    self.assertEqual(planner.output_a_target, RADAR_ONLY_A_MIN)
-    self.assertFalse(planner.fcw)
+    self.assertEqual(planner.output_a_target, -3.5)
+    self.assertTrue(planner.fcw)
+    self.assertTrue(planner.output_should_stop)
 
     planner.assist = PlannerAssist(cp(), Params(int(Mode.ASSIST)))
     sm = _PlannerSM(radar=True, prob=0.0, e2e=-3.0)
@@ -472,7 +472,8 @@ class TestPlannerIntegration(unittest.TestCase):
       patch("openpilot.selfdrive.controls.lib.longitudinal_planner.get_cruise_accel", return_value=1.0),
     ):
       planner.update(sm)
-    self.assertEqual(planner.output_a_target, -3.0)
+    self.assertEqual(planner.output_a_target, -3.5)
+    self.assertTrue(planner.fcw)
 
 
 if __name__ == "__main__":

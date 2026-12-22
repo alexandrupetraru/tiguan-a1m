@@ -2,7 +2,7 @@
 
 import math
 
-from openpilot.a1m.radar_assist.mode import Mode, enabled_for, read_mode
+from tools.a1m.replay.legacy_radar.mode import Mode, enabled_for, read_mode
 from openpilot.common.realtime import DT_MDL
 
 BRIDGE_S = 2.0

@@ -1,70 +1,62 @@
-# A1M Tiguan radar assist
+# Tiguan lead status
 
-This package uses the factory `ACC_19` target range as rear-bumper-relative
-range evidence for openpilot 1.0 longitudinal control on Tiguan Mk3 gateway
-installs. It does not read or publish the unverified A/B object lists.
+This branch uses comma v1.0 for the complete `selfdrive/controls` tree.
+The Tiguan gateway port still handles the car and factory systems. A separate
+A1M process reads VW ACC_19 distance for optional logging and a silent status
+badge. Its only output is `customReserved0`. It never sends CAN, selects a lead,
+changes acceleration, holds a stop, initiates a launch or changes stock alerts.
 
-## Upstream touch points
+## Offroad settings
 
-Keep all behavior here and retain only these small hooks:
+| Lead status | What happens on the next drive |
+| --- | --- |
+| Off (default) | No optional evidence process or UI subscription. |
+| Log | Record VW distance and associated evidence. No badge. |
+| Display | Record the same evidence and enable the badge. |
 
-- `cereal/custom.capnp`: `CustomReserved0` is radar evidence and
-  `CustomReserved1` is the fusion/authority status.
-- `cereal/services.py`: registers those two reserved events for logging.
-- `selfdrive/controls/radard.py`: optionally subscribes to evidence, runs
-  `RadarAssist`, and publishes the status event.
-- `selfdrive/controls/plannerd.py`: attaches `PlannerAssist` only in Assist
-  mode.
-- `selfdrive/controls/lib/longitudinal_planner.py`: asks the attached assist
-  object to cap only `output_a_target_mpc` before the normal cruise/E2E
-  minimum, and suppresses radar-only FCW.
-- `system/manager/process_config.py`: starts `evidenced.py` onroad when the
-  mode is Shadow or Assist.
+The choice is stored in `A1mLeadStatusMode`. It applies only to a Tiguan Mk3
+gateway with openpilot longitudinal control. The previous branch's
+`A1mRadarAssistMode` value is independent. Check it before driving after
+switching back, since the original branch will resume its saved behavior.
 
-`radard` remains the only `radarState` publisher. The stock MPC, LongControl,
-controlsd, vehicle interface/controller, and Panda safety are unchanged.
+## Meaning and limits
 
-## Modes
+**Lead unconfirmed** means a previously matched camera lead is no longer
+confirmed by vision while the VW range still appears continuous.
+VW supplies a dashboard distance. The relative speed is estimated, and the
+track number is generated locally. These signals cannot establish object
+identity, lane, collision risk or whether the driver should brake. The status
+can be absent in a real hazard or appear during an ordinary change of traffic.
 
-- Off: no evidence process and no optional services; stock behavior.
-- Shadow: computes and logs the proposed lead/authority, never changes
-  `radarState`, and does not attach the planner hook.
-- Assist: publishes the fused lead and enables the bounded radar-only MPC cap.
+The A1M display reads the existing UI inputs plus one nonblocking subscription.
+The publisher forwards new measurements on receipt, with a 100 ms heartbeat
+during silence. Repeated publications keep the original measurement time.
+They cannot extend freshness or build up confirmation by themselves.
 
-The mode is stored in `A1mRadarAssistMode` and can change only offroad.
+The badge requires active longitudinal control while moving at least 4 m/s.
+The primary camera lead must match the VW range and estimated relative speed
+for at least 500 ms. Raw probability must be at least 0.9 during acquisition,
+distance at most 60 m and lateral offset at most 1 m. Distance agreement is
+within the larger of 2 m and 10 percent, speed agreement within 2 m/s.
+A brief confidence fade can retain an established match for 200 ms.
 
-## Invariants
+Both raw camera probabilities must then be at most 0.5 for at least 200 ms,
+with neither stock lead displayed. Status expires two seconds after the loss
+starts. Reacquisition, stale or inconsistent range, a changed track, driver
+pedals, loss of active control or an existing alert suppress the indication.
+The UI rejects measurements older than 150 ms. Its update timing can affect
+availability. Always rely on direct observation of traffic.
 
-- Camera selects the target. Radar cannot create a matched lead without a
-  plausible camera match, and radar does not amplify a lead the model places
-  more than 1 m outside the ego-lane corridor.
-- Matched fusion is never less cautious than the stock vision lead.
-- A camera gap is bridged for at most 2 seconds on the same stable track.
-- Radar-only requires age, observed motion, weather/far-range eligibility,
-  and a matching road path. It never creates stop/hold/launch/FCW.
-- Radar-only caps only the MPC candidate at `-1 m/s^2`, before the stock
-  minimum with cruise and E2E candidates.
-- ACC_19 supplies range only. The code does not derive braking acceleration
-  from a noisy second derivative; the last camera acceleration is preserved
-  through a bridge and radar-only uses zero acceleration.
+## Maintenance
 
-Run unit tests with:
+Keep the planner, RadarD, vehicle controller and safety sources independent of
+this display. `customReserved1` remains registered to read historical logs.
+The former Assist logic and planner adapter live under `tools/a1m/replay` for
+offline comparisons of older recordings. The old replay CLIs reproduce the
+previous branch and do not test the live display.
 
-```sh
-PYTHONPATH=. .venv/bin/python -m unittest openpilot.a1m.tests.test_radar_assist -v
-```
-
-Replay saved routes with:
-
-```sh
-PYTHONPATH=. .venv/bin/python tools/a1m/replay/radar_assist.py --quiet \
-  /path/to/*/rlog.zst --output replay.json
-```
-
-Run Off, Shadow and Assist through the production `RadarD`,
-`LongitudinalPlanner` and `LongControl` classes across the complete corpus:
+Run the dedicated status tests from a built checkout with
 
 ```sh
-PYTHONPATH=. .venv/bin/python tools/a1m/replay/radar_assist_modes.py \
-  --jobs 6 --output radar_modes.json
+python -m unittest openpilot.a1m.tests.test_lead_status
 ```

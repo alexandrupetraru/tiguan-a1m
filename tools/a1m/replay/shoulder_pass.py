@@ -1,4 +1,4 @@
-"""Audit matched near-edge leads and simulate overtaking a half-in-lane shoulder car."""
+"""Audit shoulder passes and simulate overtaking a half-in-lane car with the archived Assist mode (eb6469c20) offline."""
 
 import argparse
 import json
@@ -10,11 +10,12 @@ from types import SimpleNamespace
 import numpy as np
 
 from opendbc.car import structs
-from openpilot.a1m.radar_assist import Mode, PlannerAssist, RadarAssist
 from openpilot.a1m.radar_assist.tracking import EvidenceTracker
 from openpilot.cereal import log, messaging
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.controls.radard import RadarD
+from tools.a1m.replay.legacy_controls import LegacyLongitudinalPlanner, LegacyRadarD
+from tools.a1m.replay.legacy_radar import Mode, PlannerAssist, RadarAssist
 from tools.a1m.replay.radar_assist_modes import (
   PlannerSM,
   ReplayParams,
@@ -196,11 +197,9 @@ def make_car_state(ego: float):
 def synthetic_case(cp, *, distance: float, lead_speed: float, y_rel: float, probability: float, radar_bias: float = 0.0, duration: float = 4.0):
   ego = 8.0
   off_radar = RadarD(cp.radarDelay)
-  assist_radar = RadarD(cp.radarDelay)
-  assist_radar.assist = RadarAssist(cp, ReplayParams(Mode.ASSIST))
+  assist_radar = LegacyRadarD(cp.radarDelay, RadarAssist(cp, ReplayParams(Mode.ASSIST)))
   off_planner = LongitudinalPlanner(cp)
-  assist_planner = LongitudinalPlanner(cp)
-  assist_planner.assist = PlannerAssist(cp, ReplayParams(Mode.ASSIST))
+  assist_planner = LegacyLongitudinalPlanner(cp, PlannerAssist(cp, ReplayParams(Mode.ASSIST)))
   tracker = EvidenceTracker()
   next_acc = 0.0
   samples = []

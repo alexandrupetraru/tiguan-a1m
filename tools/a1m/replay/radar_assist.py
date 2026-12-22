@@ -1,4 +1,4 @@
-"""Replay the A1M radar-assist fusion against saved routes without any device or sockets."""
+"""Replay the archived A1M radar-assist fusion (eb6469c20) against saved routes offline."""
 
 import argparse
 import json
@@ -12,13 +12,13 @@ from opendbc.car.volkswagen.interface import CarInterface
 from opendbc.car.volkswagen.lead_observer import ACC_LEAD_ADDR, ACC_LEAD_STALE_S
 from opendbc.car.volkswagen.tiguan import apply_manual_profile
 from opendbc.car.volkswagen.values import CAR, DBC, CanBus
-from openpilot.a1m.radar_assist import Mode, PlannerAssist, RadarAssist
 from openpilot.a1m.radar_assist.tracking import EvidenceTracker
 from openpilot.cereal import messaging
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.tools.lib.logreader import LogReader
+from tools.a1m.replay.legacy_radar import Mode, PlannerAssist, RadarAssist
 
 WEATHER_NS = 1_000_000_000
 

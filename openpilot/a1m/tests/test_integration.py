@@ -41,17 +41,17 @@ class TestA1M(unittest.TestCase):
     p = Mock()
     p.get_bool.return_value = False
     self.assertFalse(set_link(p, 1))
-    self.assertFalse(a1m_settings.set_radar_assist_mode(p, 1))
+    self.assertFalse(a1m_settings.set_lead_status_mode(p, 1))
     p.get_bool.return_value = True
     self.assertFalse(set_link(p, 3))
-    self.assertFalse(a1m_settings.set_radar_assist_mode(p, 3))
+    self.assertFalse(a1m_settings.set_lead_status_mode(p, 3))
     p.put.assert_not_called()
     self.assertTrue(set_link(p, 2))
     p.put_bool.assert_called_once_with("AdbEnabled", False, block=True)
     p.put.assert_called_once_with("JetlinkLink", 2, block=True)
     p.reset_mock()
-    self.assertTrue(a1m_settings.set_radar_assist_mode(p, 1))
-    p.put.assert_called_once_with("A1mRadarAssistMode", 1, block=True)
+    self.assertTrue(a1m_settings.set_lead_status_mode(p, 1))
+    p.put.assert_called_once_with("A1mLeadStatusMode", 1, block=True)
 
   def test_reset_both_halves(self):
     from tinygrad import Tensor
@@ -160,6 +160,7 @@ class TestA1M(unittest.TestCase):
 
   def test_radar_assist_param_registered(self):
     keys = (ROOT / "openpilot/common/params_keys.h").read_text()
+    self.assertIn('{"A1mLeadStatusMode", {PERSISTENT, INT, "0"}}', keys)
     self.assertIn('{"A1mRadarAssistMode", {PERSISTENT, INT, "0"}}', keys)
 
   def test_jetlink_attaches_on_active_gateway_sessions(self):

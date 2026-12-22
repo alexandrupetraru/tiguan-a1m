@@ -3,7 +3,8 @@ import threading
 from opendbc.car import structs
 from openpilot.a1m import jetlink_adapter as link
 from openpilot.a1m.integration.navigation import clear_destination, destination_text, resolve_destination, set_destination
-from openpilot.a1m.integration.settings import navigation_capable, set_link, set_radar_assist_mode
+from openpilot.a1m.integration.settings import navigation_capable, set_link, set_lead_status_mode
+from openpilot.a1m.radar_assist import read_mode
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
@@ -31,12 +32,12 @@ class A1mLayout(Widget):
                                         lambda: tr("Gateway enables controls; Camera is receive only. Takes effect at next start."),
                                         [lambda: tr("Auto"), lambda: tr("Camera"), "Gateway"], 0, 228,
                                         callback=lambda i: self.write("A1mHarness", i))
-    self.radar_assist = multiple_button_item(
-      lambda: tr("Radar assist"),
-      lambda: tr("Tiguan Mk3 gateway only. Off keeps stock behavior; Shadow logs only; Assist uses ACC_19. Takes effect at next start."),
-      [lambda: tr("Off"), lambda: tr("Shadow"), lambda: tr("Assist")], 0, 330,
-      callback=lambda i: set_radar_assist_mode(p, i))
-    for item in (self.link, self.vehicle, self.harness, self.radar_assist):
+    self.lead_status = multiple_button_item(
+      lambda: tr("Lead status"),
+      lambda: tr("Tiguan gateway only. Log records VW distance. Display also shows when the camera loses a matched lead. Neither changes driving."),
+      [lambda: tr("Off"), lambda: tr("Log"), lambda: tr("Display")], 0, 330,
+      callback=lambda i: set_lead_status_mode(p, i))
+    for item in (self.link, self.vehicle, self.harness, self.lead_status):
       item.action_item.set_enabled(ui_state.is_offroad)
     self.charge = toggle_item(lambda: tr("Charge phone"), initial_state=p.get_bool("JetlinkChargePhone"),
                               callback=lambda value: self.write("JetlinkChargePhone", value),
@@ -53,7 +54,7 @@ class A1mLayout(Widget):
     self.clear_destination = button_item(lambda: tr("Clear destination"), lambda: tr("CLEAR"), None,
                                          callback=self._clear_destination,
                                          enabled=lambda: ui_state.is_offroad() and ui_state.params.get("NavDestination") is not None)
-    self._scroller = Scroller([self.vehicle, self.harness, self.radar_assist,
+    self._scroller = Scroller([self.vehicle, self.harness, self.lead_status,
                                text_item(lambda: tr("Control mode"), lambda: self._mode_text()),
                                self.link,
                                text_item(lambda: tr("Link status"), lambda: self.status), self.charge, self.nav,
@@ -80,7 +81,7 @@ class A1mLayout(Widget):
         self.link.action_item.set_selected_button(link.MODES.index(mode))
       self.vehicle.action_item.set_selected_button(ui_state.params.get("A1mVehicle") or 0)
       self.harness.action_item.set_selected_button(ui_state.params.get("A1mHarness") or 0)
-      self.radar_assist.action_item.set_selected_button(ui_state.params.get("A1mRadarAssistMode") or 0)
+      self.lead_status.action_item.set_selected_button(int(read_mode(ui_state.params)))
       info = link.status() if mode != 'off' else None
       if mode == 'off':
         self.status = tr("Off")

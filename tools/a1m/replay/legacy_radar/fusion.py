@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from openpilot.a1m.radar_assist.mode import Mode, enabled_for, read_mode
+from tools.a1m.replay.legacy_radar.mode import Mode, enabled_for, read_mode
 from openpilot.common.realtime import DT_MDL
 from openpilot.cereal import messaging
 
@@ -68,7 +68,7 @@ class _Meta:
 
 
 class RadarAssist:
-  """Lives inside radard. Computes a proposed fused lead and only applies it in Assist mode."""
+  """Historical RadarD fusion, retained only for comparison in offline replay."""
 
   def __init__(self, CP, params=None):
     self.mode = read_mode(params) if enabled_for(CP) else Mode.OFF

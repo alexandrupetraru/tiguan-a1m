@@ -15,6 +15,7 @@ from openpilot.common.realtime import Priority, Ratekeeper, config_realtime_proc
 from openpilot.selfdrive.pandad.pandad_api_impl import can_capnp_to_list
 
 WEATHER_MS = 1000
+HEARTBEAT_S = 0.1
 
 
 def message_fresh(parser: CANParser, message: str, now_s: float, limit_ms: float = WEATHER_MS) -> bool:
@@ -56,16 +57,18 @@ def main() -> None:
   weather = WeatherTracker()
   rk = Ratekeeper(100, print_delay_threshold=None)
   last_acc_mono = 0.0
-  next_publish = 0.0
+  heartbeat = 0.0
 
   while True:
     sm.update(0)
     raws = messaging.drain_sock_raw(sock, wait_for_one=False)
+    new_range = False
     if raws:
       can_list = can_capnp_to_list(raws)
       updated = ext.update(can_list)
       pt.update(can_list)
       if ACC_LEAD_ADDR in updated:
+        new_range = True
         t = ext.ts_nanos["ACC_19"]["Lead_Distance"] * 1e-9
         tracker.update(t, ext.vl["ACC_19"]["Lead_Distance"], sm["carState"].vEgo)
         last_acc_mono = time.monotonic()
@@ -74,7 +77,9 @@ def main() -> None:
     if now - last_acc_mono > tracker.stale_after():
       tracker.mark_stale()
 
-    if now >= next_publish:
+    # Forward each ACC_19 update immediately. A separate 20 Hz send clock can
+    # leave the UI with a stale range while a fresh reading waits to be sent.
+    if new_range or now >= heartbeat:
       ev = tracker.evidence
       ev.can_valid = bool(ext.can_valid)
       ev.rear_fog, ev.wipers = update_weather(pt, weather, now)
@@ -95,7 +100,7 @@ def main() -> None:
       out.rearFog = bool(ev.rear_fog)
       out.wipers = bool(ev.wipers)
       pm.send("customReserved0", msg)
-      next_publish = now + 0.05
+      heartbeat = now + HEARTBEAT_S
 
     rk.keep_time()
 
