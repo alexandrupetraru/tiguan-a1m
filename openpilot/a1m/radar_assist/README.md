@@ -3,7 +3,7 @@
 This branch uses comma v1.0 for the complete `selfdrive/controls` tree.
 The Tiguan gateway port still handles the car and factory systems. A separate
 A1M process reads VW ACC_19 distance for optional logging and a silent status
-badge. Its only output is `customReserved0`. It never sends CAN, selects a lead,
+banner. Its only output is `customReserved0`. It never sends CAN, selects a lead,
 changes acceleration, holds a stop, initiates a launch or changes stock alerts.
 
 ## Offroad settings
@@ -11,8 +11,8 @@ changes acceleration, holds a stop, initiates a launch or changes stock alerts.
 | Lead status | What happens on the next drive |
 | --- | --- |
 | Off (default) | No optional evidence process or UI subscription. |
-| Log | Record VW distance and associated evidence. No badge. |
-| Display | Record the same evidence and enable the badge. |
+| Log | Record VW distance and associated evidence. No banner. |
+| Display | Record the same evidence and enable the banner. |
 
 The choice is stored in `A1mLeadStatusMode`. It applies only to a Tiguan Mk3
 gateway with openpilot longitudinal control. The previous branch's
@@ -33,7 +33,11 @@ The publisher forwards new measurements on receipt, with a 100 ms heartbeat
 during silence. Repeated publications keep the original measurement time.
 They cannot extend freshness or build up confirmation by themselves.
 
-The badge requires active longitudinal control while moving at least 4 m/s.
+The A1M overlay draws the normal, single-line 3X banner at the bottom of the
+road view. It leaves the speed display and navigation panel in place. Stock
+alerts take priority. The banner never creates a selfdrive event or chime.
+
+The banner requires active longitudinal control while moving at least 4 m/s.
 The primary camera lead must match the VW range and estimated relative speed
 for at least 500 ms. Raw probability must be at least 0.9 during acquisition,
 distance at most 60 m and lateral offset at most 1 m. Distance agreement is

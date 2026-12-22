@@ -10,11 +10,21 @@ from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
 from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
-from openpilot.selfdrive.ui.onroad.alert_renderer import get_alert
+from openpilot.selfdrive.ui.onroad.alert_renderer import Alert, AlertRenderer, AlertSize, AlertStatus, get_alert
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import TextAlignment
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets.label import gui_label
+
+
+class LeadStatusBanner(AlertRenderer):
+  """Use the 3X small banner locally, without publishing an alert or changing selfdriveState."""
+  def _render(self, rect):
+    alert = Alert(text1=tr("Lead unconfirmed"), size=AlertSize.small, status=AlertStatus.normal)
+    banner = self._get_alert_rect(rect, alert.size)
+    self._draw_background(banner, alert)
+    # Small alerts center one line, so symmetric padding leaves the same center.
+    self._draw_text(banner, alert)
 
 
 class Instruments:
@@ -29,6 +39,7 @@ class Instruments:
     self.indicator = LongIndicator()
     self.confidence = ConfidenceBall()
     self.lead_status = LeadStatus()
+    self.lead_banner = LeadStatusBanner()
     self.navigation = None
 
   def render(self, rect):
@@ -45,14 +56,24 @@ class Instruments:
     elif self.navigation is not None:
       self.close()
     content = rl.Rectangle(rect.x, rect.y, rect.width - (PANEL_WIDTH if show_map else 0), rect.height)
+    passive = ui_state.CP is None or ui_state.CP.passive or ui_state.CP.dashcamOnly
+    if passive or content.width < 1250:
+      self.lead_status.reset()
+    elif self.lead_status.visible(sm, ui_state.CP, ui_state.params, ui_state.started_time):
+      if get_alert(sm) is None:
+        self.lead_banner.render(content)
+      else:
+        self.lead_status.reset()
+      # As for stock alerts, keep lower instruments out of the banner.
+      return
+
     right = content.x + content.width
     column = rl.Rectangle(right - 150, rect.y + rect.height - 310, 100, 280)
     self.driver.set_position(rect.x + 55, rect.y + rect.height - 185)
     self.driver.set_dimmed(0. if ui_state.engaged or ui_state.always_on_dm else 1.)
     self.driver.set_should_draw(True)
     self.driver.render()
-    if ui_state.CP is None or ui_state.CP.passive or ui_state.CP.dashcamOnly:
-      self.lead_status.reset()
+    if passive:
       # No control icons in a receive-only session. Keep the label out of
       # the speed display, navigation and every upstream alert.
       badge = rl.Rectangle(right - 480, rect.y + 46, 430, 76)
@@ -67,20 +88,6 @@ class Instruments:
       self.torque.render(content)
       if not show_map and sm.alive['modelV2']:
         self.confidence.render(rect)
-    self._draw_lead_status(content)
-
-  def _draw_lead_status(self, content):
-    sm = ui_state.sm
-    if content.width < 1250:
-      self.lead_status.reset()
-      return
-    if self.lead_status.visible(sm, ui_state.CP, ui_state.params, ui_state.started_time):
-      if get_alert(sm) is not None:
-        self.lead_status.reset()
-        return
-      badge = rl.Rectangle(content.x + content.width - 480, content.y + 46, 430, 76)
-      rl.draw_rectangle_rounded(badge, 1., 18, rl.Color(18, 40, 57, 235))
-      gui_label(badge, tr("Lead unconfirmed"), 38, rl.Color(255, 215, 120, 255), alignment=TextAlignment.CENTER)
 
   def close(self):
     if self.navigation is not None:

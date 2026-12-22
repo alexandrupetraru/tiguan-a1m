@@ -53,6 +53,33 @@ class TestA1M(unittest.TestCase):
     self.assertTrue(a1m_settings.set_lead_status_mode(p, 1))
     p.put.assert_called_once_with("A1mLeadStatusMode", 1, block=True)
 
+  def test_lead_banner_uses_small_normal_style_and_yields_to_stock_alerts(self):
+    from openpilot.a1m.ui import overlay
+    from openpilot.selfdrive.ui.onroad.alert_renderer import ALERT_CRITICAL_TIMEOUT, ALERT_STARTUP_PENDING
+
+    view = Mock()
+    view.lead_status.visible.return_value = True
+    rect = overlay.rl.Rectangle(30, 30, 2100, 1020)
+    state = SimpleNamespace(alertSize=overlay.AlertSize.none)
+    ui = Mock(navigation_enabled=False, CP=SimpleNamespace(passive=False, dashcamOnly=False))
+    ui.sm = Mock(alive={"selfdriveState": True}, __getitem__=Mock(return_value=state))
+    with patch.object(overlay, "ui_state", ui), patch.object(overlay, "get_alert", return_value=None) as current:
+      overlay.Instruments.render(view, rect)
+      view.lead_banner.render.assert_called_once()
+      view.driver.render.assert_not_called()
+      overlay.LeadStatusBanner._render(view.lead_banner, view.lead_banner.render.call_args.args[0])
+      alert = view.lead_banner._draw_text.call_args.args[1]
+      self.assertEqual((alert.size, alert.status), (overlay.AlertSize.small, overlay.AlertStatus.normal))
+      view.reset_mock()
+      for existing in (ALERT_STARTUP_PENDING, ALERT_CRITICAL_TIMEOUT):
+        current.return_value = existing
+        overlay.Instruments.render(view, rect)
+      current.return_value = None
+      for size in (overlay.AlertSize.small, overlay.AlertSize.mid, overlay.AlertSize.full):
+        state.alertSize = size
+        overlay.Instruments.render(view, rect)
+      view.lead_banner.render.assert_not_called()
+
   def test_reset_both_halves(self):
     from tinygrad import Tensor
     small = SimpleNamespace(input_queues={'memory': Tensor.ones(8).contiguous().realize()},
