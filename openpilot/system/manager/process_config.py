@@ -9,6 +9,7 @@ from openpilot.a1m import jetlink_adapter
 from openpilot.a1m import radar_assist
 from openpilot.a1m.integration.settings import navigation_capable
 from openpilot.a1m.integration.owner import RestartingPythonProcess
+from openpilot.a1m.integration.processes import EVIDENCE_PROCESS
 from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
@@ -121,7 +122,7 @@ procs = [
   PythonProcess("pigeond", "openpilot.system.ubloxd.pigeond", ublox, enabled=COMMA_HARDWARE),
   PythonProcess("plannerd", "openpilot.selfdrive.controls.plannerd", not_long_maneuver),
   PythonProcess("maneuversd", "openpilot.tools.longitudinal_maneuvers.maneuversd", long_maneuver),
-  PythonProcess("a1m_radar_evidenced", "openpilot.a1m.radar_assist.evidenced", a1m_radar_assist),
+  PythonProcess(EVIDENCE_PROCESS, "openpilot.a1m.radar_assist.evidenced", a1m_radar_assist),
   PythonProcess("lateral_maneuversd", "openpilot.tools.lateral_maneuvers.lateral_maneuversd", lat_maneuver),
   PythonProcess("radard", "openpilot.selfdrive.controls.radard", only_onroad),
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),

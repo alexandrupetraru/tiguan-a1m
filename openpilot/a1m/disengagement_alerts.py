@@ -52,15 +52,22 @@ def _make_alert(alert: Alert, event_name: str, manual_reason: str | None, moving
     upgraded = _yellow_warning(manual_reason, manual=True)
   elif moving:
     upgraded = ImmediateDisableAlert(_REASONS.get(event_name, "openpilot Disengaged"))
+    # AlertManager breaks priority ties by recency. A deferred banner must
+    # never replace an ongoing FCW or AEB indication.
+    upgraded.priority = Priority.HIGH
   else:
     upgraded = _yellow_warning(_REASONS.get(event_name, "openpilot Disengaged"), manual=False)
   upgraded.alert_type = alert.alert_type
-  upgraded.event_type = alert.event_type
+  upgraded.event_type = DisengagementAlerts.CLEAR_ON_ENGAGE
   return upgraded
 
 
 class DisengagementAlerts:
   """Defer moving unexpected alerts briefly so a late brake frame stays manual."""
+  # Private AlertManager lifetime. Keep the published alert type and stock
+  # USER_DISABLE alerts (including reverse gear) independent of this cleanup.
+  CLEAR_ON_ENGAGE = "a1mDisengagement"
+
   def __init__(self):
     self._pending: tuple[int, list[Alert]] | None = None
 

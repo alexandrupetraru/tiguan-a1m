@@ -95,6 +95,25 @@ class TestA1M(unittest.TestCase):
       self.assertFalse(np.any(a.numpy()) or np.any(b.numpy()) or np.any(small.packed_input))
       small.input_queues['memory'], small.outputs['next_memory'] = b, a
 
+  def test_optional_helpers_cannot_disable_or_hide_a_required_failure(self):
+    from openpilot.a1m.integration.processes import EVIDENCE_PROCESS, missing_processes
+    from openpilot.selfdrive.selfdrived.events import process_not_running_alert
+    from openpilot.system.manager.process_config import managed_processes
+
+    self.assertEqual(managed_processes[EVIDENCE_PROCESS].module, "openpilot.a1m.radar_assist.evidenced")
+    optional = {EVIDENCE_PROCESS, link.OWNER}
+    state = SimpleNamespace(processes=[SimpleNamespace(name=name, running=False, shouldBeRunning=True) for name in optional])
+    self.assertEqual(missing_processes(state), [])
+    for name in sorted(set(managed_processes) - optional):
+      proc = SimpleNamespace(name=name, running=False, shouldBeRunning=True)
+      state.processes.append(proc)
+      self.assertEqual(missing_processes(state), [name])
+      proc.running = True
+      self.assertEqual(missing_processes(state), [])
+    state.processes.append(SimpleNamespace(name="modeld", running=False, shouldBeRunning=True))
+    alert = process_not_running_alert(None, None, {"managerState": state}, True, 0, None)
+    self.assertEqual(alert.alert_text_2, "modeld")
+
   def test_fallback(self):
     small, joined = Mock(), Mock()
     with patch.object(link, "_cloudlog"):

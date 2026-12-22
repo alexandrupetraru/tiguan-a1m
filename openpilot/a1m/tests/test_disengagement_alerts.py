@@ -49,7 +49,72 @@ def run_policy(alerts, cs):
   return out
 
 
+def alert_sequence():
+  """Exercise the real state machine and selfdrived alert queue without sockets."""
+  from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
+
+  sd = SelfdriveD.__new__(SelfdriveD)
+  sd.CP = SimpleNamespace(brand="volkswagen")
+  sd.sm = SimpleNamespace(frame=0)
+  sd.personality = log.LongitudinalPersonality.aggressive
+  sd.is_metric = True
+  sd.state_machine = StateMachine()
+  sd.state_machine.state = State.enabled
+  sd.events = Events()
+  sd.AM = AlertManager()
+  sd.disengagement_alerts = DisengagementAlerts()
+
+  def tick(*events, brake=False, cancel=False):
+    sd.events.clear()
+    for event in events:
+      sd.events.add(event)
+    sd.enabled, sd.active = sd.state_machine.update(sd.events)
+    sd.update_alerts(make_cs(v_ego=12., brake=brake, cancel=cancel))
+    sd.sm.frame += 1
+    return sd.AM.current_alert
+
+  return tick
+
+
 class TestDisengagementAlerts(unittest.TestCase):
+  def test_brake_then_reengage_clears_queued_disengage_after_chime(self):
+    # Recorded order on 00000123 segment 19, with 1.28 s until re-engagement.
+    tick = alert_sequence()
+    alert = tick(EventName.wrongCarMode, EventName.pedalPressed, brake=True)
+    self.assertEqual(alert.alert_type, "wrongCarMode/userDisable")
+    self.assertEqual(alert.audible_alert, AudibleAlert.disengage)
+    for _ in range(127):
+      tick()
+    self.assertEqual(tick(EventName.buttonEnable).audible_alert, AudibleAlert.engage)
+    for _ in range(200):
+      alert = tick()
+      self.assertEqual(alert.alert_size, AlertSize.none)
+      self.assertNotEqual(alert.audible_alert, AudibleAlert.disengage)
+
+  def test_reengage_after_deferred_red_clears_only_the_port_alert(self):
+    tick = alert_sequence()
+    tick(EventName.wrongCarMode)
+    for _ in range(GRACE_FRAMES):
+      alert = tick()
+    self.assertEqual(alert.alert_status, AlertStatus.critical)
+    self.assertEqual(tick(EventName.buttonEnable).audible_alert, AudibleAlert.engage)
+    self.assertEqual(tick().alert_size, AlertSize.none)
+
+  def test_stock_reverse_and_immediate_disable_keep_their_lifetimes(self):
+    for event in (EventName.reverseGear, EventName.accFaulted):
+      tick = alert_sequence()
+      original = tick(event)
+      self.assertEqual(original.alert_status, AlertStatus.critical)
+      self.assertIs(tick(EventName.buttonEnable), original)
+
+  def test_delayed_red_never_replaces_collision_alert(self):
+    for event in (EventName.fcw, EventName.stockAeb):
+      tick = alert_sequence()
+      alert = tick(EventName.wrongCarMode, event)
+      self.assertEqual(alert.visual_alert, VisualAlert.fcw)
+      for _ in range(GRACE_FRAMES + 10):
+        self.assertIs(tick(event), alert)
+
   def test_brake_is_yellow_with_existing_sound(self):
     CS = make_cs(v_ego=10.0, brake=True)
     alerts = run_policy(make_alerts(EventName.pedalPressed), CS)

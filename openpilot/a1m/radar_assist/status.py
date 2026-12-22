@@ -122,7 +122,7 @@ class LeadStatus:
 
     c, cc, md = sm["carState"], sm["carControl"], sm["modelV2"]
     if (self.latest is None or now - self.latest.ns > MAX_AGE or not c.canValid or c.standstill
-        or not math.isfinite(c.vEgo) or c.vEgo < 4. or c.gasPressed or c.brakePressed or c.stockAeb or c.accFaulted
+        or not math.isfinite(c.vEgo) or c.vEgo < 4. or c.gasPressed or c.brakePressed or c.stockFcw or c.stockAeb or c.accFaulted
         or not (cc.enabled and cc.longActive and sm["selfdriveState"].enabled) or len(md.leadsV3) < 2
         or not all(sm.valid[k] and sm.alive[k] and 0 <= now - sm.logMonoTime[k] <= MAX_AGE for k in self.SERVICES)):
       self.reset()

@@ -339,6 +339,7 @@ def main(demo=False):
 
   # setup filter to track dropped frames
   frame_dropped_filter = FirstOrderFilter(0., 10., 1. / ModelConstants.MODEL_RUN_FREQ)
+  jetlink_drop_filter = FirstOrderFilter(0., 10., 1. / ModelConstants.MODEL_RUN_FREQ)
   frame_id = 0
   last_vipc_frame_id = 0
   run_count = 0
@@ -442,7 +443,9 @@ def main(demo=False):
     }
 
     if joined_model is not None:
-      model.frame_drop_ratio = frame_drop_ratio
+      # Only gaps while the remote model is running count toward Jetlink's handback threshold.
+      link_drops = jetlink_drop_filter.update(min(vipc_dropped_frames, 10)) if model.chestnut else 0.
+      model.frame_drop_ratio = link_drops / (1 + link_drops)
     mt1 = time.perf_counter()
     try:
       send_chestnut = (chestnut_state is not None and
@@ -451,7 +454,7 @@ def main(demo=False):
     except Exception:
       if joined_model is not None:
         model_output = jetlink_adapter.small_takes_over(joined_model, small_model, bufs, transforms, inputs)
-        model, joined_model, run_count = small_model, None, 0
+        model, joined_model = small_model, None
       else:
         if not model.chestnut:
           raise
@@ -468,7 +471,8 @@ def main(demo=False):
     model_execution_time = mt2 - mt1
 
     if joined_model is not None and jetlink_adapter.handed_over(model):
-      run_count, frame_drop_ratio = 0, 0.
+      # A new session starts clean. The published camera drop history stays continuous.
+      jetlink_drop_filter.x = 0.
     if model_output is not None:
       modelv2_send = messaging.new_message('modelV2')
       drivingdata_send = messaging.new_message('drivingModelData')

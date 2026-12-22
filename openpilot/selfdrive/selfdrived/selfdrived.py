@@ -16,6 +16,7 @@ from openpilot.common.realtime import config_realtime_process, Priority, Ratekee
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.gps import get_gps_location_service
 from openpilot.a1m.disengagement_alerts import DisengagementAlerts
+from openpilot.a1m.integration.processes import missing_processes
 from openpilot.a1m.jetlink_events import JetlinkEvents
 
 from openpilot.selfdrive.car.car_events import CarEvents
@@ -365,8 +366,7 @@ class SelfdriveD:
     if self.big_model_active and big_failed:
       self.events.add(EventName.bigModelFailed)
 
-    not_running = {p.name for p in self.sm['managerState'].processes
-                   if not p.running and p.shouldBeRunning and p.name not in JetlinkEvents.OPTIONAL_PROCESSES}
+    not_running = set(missing_processes(self.sm['managerState']))
     if self.sm.recv_frame['managerState'] and len(not_running):
       if not_running != self.not_running_prev:
         cloudlog.event("process_not_running", not_running=not_running, error=True)
@@ -398,10 +398,7 @@ class SelfdriveD:
     no_system_errors = (not has_disable_events) or (len(self.events) == num_events)
     warmup_sec = 5.
     big_model_settling = self.big_model_loading or time.monotonic() < self.big_model_ready_t + warmup_sec
-    jetlink_comm_ok = self.jetlink_events.comm_ok(self.sm)
-    if not self.sm.all_checks() and no_system_errors and not big_model_settling and not jetlink_comm_ok:
-      # The load holds modelV2 and friends back on purpose; a Jetlink switch
-      # gets the same one-second allowance for the services it can delay.
+    if not self.sm.all_checks() and no_system_errors and not big_model_settling:  # the load holds modelV2 and friends back on purpose
       if not self.sm.all_alive():
         self.events.add(EventName.commIssue)
       elif not self.sm.all_freq_ok():
@@ -420,9 +417,7 @@ class SelfdriveD:
     else:
       self.logged_comm_issue = None
 
-    if not self.CP.notCar and not big_model_settling and not self.jetlink_events.settling:
-      # localization has nothing to work with during the load, nor for the
-      # frame a Jetlink switch drops.
+    if not self.CP.notCar and not big_model_settling:  # localization has nothing to work with during the load
       # the defaults of a message that was never received are not a localizer failure
       if self.sm.seen['deviceMotion'] and not self.sm['deviceMotion'].posenetOK:
         self.events.add(EventName.posenetInvalid)
@@ -476,7 +471,7 @@ class SelfdriveD:
 
     # TODO: fix simulator
     if not SIMULATION or REPLAY:
-      if self.sm['modelV2'].frameDropPerc > 1 and not big_model_settling and not self.jetlink_events.settling:
+      if self.sm['modelV2'].frameDropPerc > 1 and not big_model_settling:
         self.events.add(EventName.modeldLagging)
 
     # Decrement personality on distance button press
@@ -539,6 +534,7 @@ class SelfdriveD:
       clear_event_types.add(ET.WARNING)
     if self.enabled:
       clear_event_types.add(ET.NO_ENTRY)
+      clear_event_types.add(DisengagementAlerts.CLEAR_ON_ENGAGE)
 
     pers = LONGITUDINAL_PERSONALITY_MAP[self.personality]
     alerts = self.events.create_alerts(self.state_machine.current_alert_types, [self.CP, CS, self.sm, self.is_metric,

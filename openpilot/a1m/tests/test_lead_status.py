@@ -122,7 +122,7 @@ class TestLeadStatus(unittest.TestCase):
     for service, name, value in (("carControl", "longActive", False), ("carControl", "enabled", False),
                                  ("selfdriveState", "enabled", False), ("carState", "standstill", True),
                                  ("carState", "gasPressed", True), ("carState", "brakePressed", True),
-                                 ("carState", "accFaulted", True), ("carState", "stockAeb", True),
+                                 ("carState", "accFaulted", True), ("carState", "stockAeb", True), ("carState", "stockFcw", True),
                                  ("carState", "canValid", False), ("carState", "vEgo", 3.99)):
       with self.subTest(field=name):
         self.show()

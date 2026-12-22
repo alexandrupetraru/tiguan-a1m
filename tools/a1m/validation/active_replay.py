@@ -443,10 +443,14 @@ def make_control(cp, ci, vehicle_model, lat_control, long_control, state, replay
 
   cc = structs.CarControl(enabled=enabled)
   standstill = abs(cs.vEgo) <= max(cp.minSteerSpeed, 0.3) or cs.standstill
+  # In controlsd driver torque is handled by the lateral controller. Dropping
+  # latActive here invents HCA wind-down and re-engagement during an override.
   cc.latActive = bool(requested_active and cs.canValid and not cs.steerFaultTemporary and
-                      not cs.steerFaultPermanent and not cs.steeringPressed and
+                      not cs.steerFaultPermanent and
                       (not standstill or cp.steerAtStandstill))
   cc.longActive = bool(enabled and active_long and not cs.gasPressed and not replay.gas_pressed_prev)
+  # controlsd publishes the incoming state together with this tick's acceleration.
+  cc.actuators.longControlState = long_control.long_control_state
 
   curvature_meas = float(ci.CS.curvature_meas)
   target_fresh = replay.recent(now, replay.model_time, 150) and replay.model_curvature is not None and math.isfinite(replay.model_curvature)
@@ -466,14 +470,9 @@ def make_control(cp, ci, vehicle_model, lat_control, long_control, state, replay
   plan_accel = replay.plan_accel if plan_fresh and math.isfinite(replay.plan_accel) else 0.0
   should_stop = replay.plan_stop if plan_fresh else cs.standstill
   accel_limits = ci.get_pid_accel_limits(cp, cs.vEgo, cs.cruiseState.speed)
-  if cc.longActive:
-    accel = long_control.update(True, cs, plan_accel, should_stop, accel_limits)
-  else:
+  if not cc.longActive:
     long_control.reset()
-    long_control.long_control_state = structs.CarControl.Actuators.LongControlState.off
-    accel = 0.0
-  cc.actuators.accel = float(accel)
-  cc.actuators.longControlState = long_control.long_control_state
+  cc.actuators.accel = float(long_control.update(cc.longActive, cs, plan_accel, should_stop, accel_limits))
 
   cc.cruiseControl.override = bool(cc.enabled and not cc.longActive and cp.openpilotLongitudinalControl)
   cc.cruiseControl.cancel = bool(cs.cruiseState.enabled and (not cc.enabled or not cp.pcmCruise))

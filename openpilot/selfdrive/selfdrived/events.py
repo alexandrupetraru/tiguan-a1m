@@ -8,6 +8,7 @@ from collections.abc import Callable
 from openpilot.cereal import log
 from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
+from openpilot.a1m.integration.processes import missing_processes
 from openpilot.common.constants import CV
 from openpilot.common.git import get_short_branch
 from openpilot.common.realtime import DT_CTRL
@@ -295,7 +296,7 @@ def posenet_invalid_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.Sub
 
 
 def process_not_running_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
-  not_running = [p.name for p in sm['managerState'].processes if not p.running and p.shouldBeRunning]
+  not_running = missing_processes(sm['managerState'])
   msg = ', '.join(not_running)
   return NoEntryAlert(msg, alert_text_1="Process Not Running")
 
@@ -422,12 +423,13 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: NormalPermanentAlert("Big Model Failed ", "Restart the car to retry,\nsmall model is still available", duration=20.),
   },
 
+  # A1M model status must yield to stock steering, monitoring and takeover prompts.
   EventName.bigModelReady: {
     ET.PERMANENT: Alert(
       "Big Model Ready",
       "",
       AlertStatus.normal, AlertSize.small,
-      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 2.),
+      Priority.LOWER, VisualAlert.none, AudibleAlert.prompt, 2.),
   },
 
   EventName.bigModelAvailable: {
@@ -435,7 +437,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       "Big Model Ready",
       "Re-engage to switch",
       AlertStatus.normal, AlertSize.mid,
-      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
+      Priority.LOWER, VisualAlert.none, AudibleAlert.prompt, .2),
   },
 
   EventName.bigModelLinkLost: {
@@ -443,7 +445,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       "TAKE CONTROL: Big Model Lost",
       "Using built-in model",
       AlertStatus.userPrompt, AlertSize.mid,
-      Priority.MID, VisualAlert.steerRequired, AudibleAlert.warningSoft, .2),
+      Priority.LOWER, VisualAlert.steerRequired, AudibleAlert.warningSoft, .2),
   },
 
   EventName.lateralManeuver: {
