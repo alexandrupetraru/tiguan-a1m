@@ -1,4 +1,4 @@
-"""A1M process that converts factory ACC_19 range and weather CAN into radar evidence."""
+"""A1M process that converts incoming VW range, ACC demand and weather CAN into optional advisories."""
 
 import time
 
@@ -6,12 +6,15 @@ import openpilot.cereal.messaging as messaging
 from opendbc.can import CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.volkswagen.lead_observer import ACC_LEAD_ADDR
+from opendbc.car.volkswagen.tiguan_acc import TiguanParser
 from opendbc.car.volkswagen.values import DBC, CanBus
+from openpilot.a1m.radar_assist.approach import ApproachDetector
 from openpilot.a1m.radar_assist.mode import should_run
 from openpilot.a1m.radar_assist.tracking import EvidenceTracker
 from openpilot.a1m.radar_assist.weather import WeatherTracker
 from openpilot.common.params import Params
 from openpilot.common.realtime import Priority, Ratekeeper, config_realtime_process
+from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.pandad.pandad_api_impl import can_capnp_to_list
 
 WEATHER_MS = 1000
@@ -36,6 +39,19 @@ def update_weather(parser: CANParser, weather: WeatherTracker, now_s: float) -> 
   )
 
 
+def approach_warning(detector, ext, sm, ev, now_ns):
+  # Only the incoming factory bus. A mixed/rejected batch or inactive ACC is
+  # insufficient, even if the previous acceleration value is still in vl.
+  acc = ext.vl["ACC_18"]
+  display = ext.vl["ACC_19"]
+  if not (ext.fresh("ACC_18", 60) and ext.fresh("ACC_19", 100)
+          and acc["ACC_Status_ACC"] == 3 and not acc["ACC_Anfahren"]
+          and not display["ACC_Limiter_Mode"] and not ext.message_states[0x14D].counter_fail):
+    return detector.clear()
+  return detector.update(now_ns, sm, ev, display["Lead_Distance"], ext.ts_nanos["ACC_18"]["ACC_Sollbeschleunigung_02"],
+                         acc["ACC_Sollbeschleunigung_02"])
+
+
 def main() -> None:
   config_realtime_process(5, Priority.CTRL_LOW)
   params = Params()
@@ -43,17 +59,18 @@ def main() -> None:
   if not should_run(True, params, CP):
     return
 
-  ext = CANParser(DBC[CP.carFingerprint][Bus.pt], [("ACC_19", float("nan"))], CanBus(CP).ext)
+  ext = TiguanParser(DBC[CP.carFingerprint][Bus.pt], [("ACC_19", float("nan")), ("ACC_18", float("nan"))], CanBus(CP).ext)
   pt = CANParser(
     DBC[CP.carFingerprint][Bus.pt],
     [("Licht_hinten_01", float("nan")), ("Gateway_72", float("nan"))],
     CanBus(CP).pt,
   )
   sock = messaging.sub_sock("can", timeout=20)
-  sm = messaging.SubMaster(["carState"], poll="carState")
+  sm = messaging.SubMaster(["carState", "carControl", "modelV2"], poll="carState")
   pm = messaging.PubMaster(["customReserved0"])
 
   tracker = EvidenceTracker()
+  detector = ApproachDetector()
   weather = WeatherTracker()
   rk = Ratekeeper(100, print_delay_threshold=None)
   last_acc_mono = 0.0
@@ -99,6 +116,12 @@ def main() -> None:
       out.radarTimeNs = int(ev.radar_time_ns)
       out.rearFog = bool(ev.rear_fog)
       out.wipers = bool(ev.wipers)
+      if new_range and detector is not None:
+        try:
+          out.approachWarningNs = approach_warning(detector, ext, sm, ev, int(now * 1e9))
+        except Exception:
+          detector = None
+          cloudlog.exception("Disabling optional approach warning for this drive")
       pm.send("customReserved0", msg)
       heartbeat = now + HEARTBEAT_S
 

@@ -34,8 +34,8 @@ class A1mLayout(Widget):
                                         callback=lambda i: self.write("A1mHarness", i))
     self.lead_status = multiple_button_item(
       lambda: tr("Lead status"),
-      lambda: tr("Tiguan gateway only. Log records VW distance. Display also shows when the camera loses a matched lead. Neither changes driving."),
-      [lambda: tr("Off"), lambda: tr("Log"), lambda: tr("Display")], 0, 330,
+      lambda: tr("Tiguan gateway. A1M shows a lost lead silently and chimes for rapid closing. A1M + VW also requests a dash chime. No added braking."),
+      [lambda: tr("Off"), lambda: tr("Log"), "A1M", "A1M + VW"], 0, 256,
       callback=lambda i: set_lead_status_mode(p, i))
     for item in (self.link, self.vehicle, self.harness, self.lead_status):
       item.action_item.set_enabled(ui_state.is_offroad)

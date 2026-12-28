@@ -896,8 +896,8 @@ msgid "Lead status"
 msgstr "Vehiculul din față"
 
 #: openpilot/a1m/ui/settings.py
-msgid "Tiguan gateway only. Log records VW distance. Display also shows when the camera loses a matched lead. Neither changes driving."
-msgstr "Doar pentru Tiguan cu gateway. Jurnal salvează distanța indicată de VW. Afișare arată și când camera pierde un vehicul urmărit. Niciun mod nu schimbă comenzile mașinii."
+msgid "Tiguan gateway. A1M shows a lost lead silently and chimes for rapid closing. A1M + VW also requests a dash chime. No added braking."
+msgstr "Tiguan cu gateway. A1M indică vizual pierderea vehiculului din față și avertizează sonor la apropiere rapidă. A1M + VW cere și un semnal sonor în bord. Funcția nu frânează."
 
 #: openpilot/a1m/ui/settings.py
 msgid "Log"

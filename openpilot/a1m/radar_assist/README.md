@@ -1,25 +1,68 @@
 # Tiguan lead status
 
-This branch uses comma v1.0 for the complete `selfdrive/controls` tree.
-The Tiguan gateway port still handles the car and factory systems. A separate
-A1M process reads VW ACC_19 distance for optional logging and a silent status
-banner. Its only output is `customReserved0`. It never sends CAN, selects a lead,
-changes acceleration, holds a stop, initiates a launch or changes stock alerts.
+The optional A1M process reads VW dashboard range, factory ACC demand and
+camera estimates. It publishes only `customReserved0`. Neither indication can
+select a lead, command the car, hold a stop or start moving. AutoSpeed and
+the factory safety systems retain their existing roles.
+
+Both indications can be missing, late or mistaken. An adjacent object can
+look like a vehicle in the current lane. Keep watching traffic and brake
+whenever needed, even if the display is clear.
 
 ## Offroad settings
 
 | Lead status | What happens on the next drive |
 | --- | --- |
-| Off (default) | No optional evidence process or UI subscription. |
-| Log | Record VW distance and associated evidence. No banner. |
-| Display | Record the same evidence and enable the banner. |
+| Off (default) | No optional evidence process or subscribers. |
+| Log | Record evidence and candidate warning times silently. |
+| A1M | Also display lead loss silently and give an amber prompt with the standard device sound for a rapid approach. |
+| A1M + VW | Also request a single dashboard chime for the amber prompt. The device sound stays enabled. |
 
 The choice is stored in `A1mLeadStatusMode`. It applies only to a Tiguan Mk3
-gateway with openpilot longitudinal control. The previous branch's
+gateway with openpilot longitudinal control. The previous Display choice
+keeps its stored value 2 and now includes the A1M approach prompt. Dashboard
+sound requires an explicit selection of value 3. The previous branch's
 `A1mRadarAssistMode` value is independent. Check it before driving after
 switching back, since the original branch will resume its saved behavior.
 
-## Meaning and limits
+## Prepare to brake
+
+This advisory covers a narrow case where vision still sees a vehicle but
+appears to underestimate the closing speed. It requires all of the following
+on a nearly straight road during active openpilot longitudinal control.
+
+- A continuous VW `ACC_19` range with at least three decreases over a window
+  of at least 420 ms, a settled track and a closing rate of at least 7 m/s
+  and half the ego speed. The ratio of filtered distance to closing rate
+  must be at most six seconds.
+- A plausible central camera lead moving closer. The trend in the camera
+  positions must corroborate at least two thirds of the estimated VW closing
+  rate. The camera's reported relative speed must underestimate that rate
+  by at least 4 m/s.
+- An incoming, fresh, regulating `ACC_18` demand for at least 1 m/s² of
+  braking, at least 1 m/s² stronger than the current command. The car
+  and openpilot must still be doing little braking. Two different camera
+  exposures and factory requests must support the disagreement.
+
+The VW range is a dashboard value. The closing rate is estimated locally.
+There is no independently verified lane or shared target ID. A lost lead,
+stale data, turns, driver input, or hard braking can suppress the prompt.
+This cannot cover every stopped vehicle or ensure comfortable stopping.
+
+The original onset travels in `approachWarningNs`. Zero means no prompt.
+A fresh onset can show the normal small amber alert for up to 1.5 seconds.
+The one-shot sound request lasts up to 250 ms. Existing alerts take priority
+and a suppressed prompt is never queued for later. The detector requires
+three seconds clear of the trigger before rearming.
+
+Only the VW option marks the prompt as `a1mApproachVw/warning`. A HUD-only
+hook in `Controls.publish` forwards that marker's sound through
+`hudControl.audibleAlert`. The pinned Tiguan controller requests
+`LDW_Gong = 1` on one normal 10 Hz `LDW_02` frame, then requires a second of
+quiet. It adds no takeover text or FCW indication and leaves `ACC_19` alone.
+Cluster playback without text still needs confirmation on physical hardware.
+
+## Lead unconfirmed
 
 **Lead unconfirmed** means a previously matched camera lead is no longer
 confirmed by vision while the VW range still appears continuous.
@@ -53,8 +96,9 @@ availability. Always rely on direct observation of traffic.
 
 ## Maintenance
 
-Keep the planner, RadarD, vehicle controller and safety sources independent of
-this display. `customReserved1` remains registered to read historical logs.
+Keep the planner, RadarD, actuation and safety logic independent of both
+indications. The two optional readers use nonblocking subscriptions outside
+the stock health checks. `customReserved1` remains registered to read historical logs.
 The former Assist logic and planner adapter live under `tools/a1m/replay` for
 offline comparisons of older recordings. The old replay CLIs reproduce the
 previous branch and do not test the live display.
@@ -62,5 +106,6 @@ previous branch and do not test the live display.
 Run the dedicated status tests from a built checkout with
 
 ```sh
-python -m unittest openpilot.a1m.tests.test_lead_status
+python -m unittest openpilot.a1m.tests.test_lead_status openpilot.a1m.tests.test_approach
+python -m unittest opendbc.car.volkswagen.tests.test_tiguan_port.TestTiguanChime
 ```

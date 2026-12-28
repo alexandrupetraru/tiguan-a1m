@@ -3,7 +3,7 @@
 from enum import IntEnum
 
 from openpilot.common.params import Params
-from opendbc.car.volkswagen.values import VolkswagenFlags
+from opendbc.car.volkswagen.values import NetworkLocation, VolkswagenFlags
 
 KEY = "A1mLeadStatusMode"
 
@@ -12,6 +12,7 @@ class Mode(IntEnum):
   OFF = 0
   SHADOW = 1
   DISPLAY = 2
+  DISPLAY_VW = 3
 
 
 def _parse_mode(raw) -> Mode:
@@ -34,6 +35,7 @@ def enabled_for(CP) -> bool:
   """Tiguan Mk3 gateway with openpilot longitudinal and the factory radar still enabled."""
   return (
     str(getattr(CP, "carFingerprint", "")) == "VOLKSWAGEN_TIGUAN_MK3"
+    and getattr(CP, "networkLocation", None) == NetworkLocation.gateway
     and bool(getattr(CP, "flags", 0) & VolkswagenFlags.MQB_EVO_GEN2)
     and bool(getattr(CP, "openpilotLongitudinalControl", False))
     and not (getattr(CP, "passive", False) or getattr(CP, "dashcamOnly", False))

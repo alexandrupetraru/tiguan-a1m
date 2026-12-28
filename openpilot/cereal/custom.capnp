@@ -24,6 +24,7 @@ struct CustomReserved0 @0x81c2f05a394cf4af {
   radarTimeNs @9 :UInt64;
   rearFog @10 :Bool;
   wipers @11 :Bool;
+  approachWarningNs @12 :UInt64;  # onset of current advisory, zero if absent (including older senders)
 }
 
 struct CustomReserved1 @0xaedffd8f31e7b55d {

@@ -18,6 +18,7 @@ from openpilot.common.gps import get_gps_location_service
 from openpilot.a1m.disengagement_alerts import DisengagementAlerts
 from openpilot.a1m.integration.processes import missing_processes
 from openpilot.a1m.jetlink_events import JetlinkEvents
+from openpilot.a1m.radar_assist.advisory import ApproachAlert
 
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
@@ -65,6 +66,7 @@ class SelfdriveD:
 
     self.car_events = CarEvents(self.CP)
     self.disengagement_alerts = DisengagementAlerts()
+    self.approach_alert = ApproachAlert(self.CP, self.params)
 
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
@@ -561,6 +563,7 @@ class SelfdriveD:
     ss.alertType = self.AM.current_alert.alert_type
     ss.alertSound = self.AM.current_alert.audible_alert
     ss.alertHudVisual = self.AM.current_alert.visual_alert
+    self.approach_alert.apply(ss, CS)
 
     self.pm.send('selfdriveState', ss_msg)
 

@@ -3,7 +3,7 @@ from openpilot.a1m.jetlink_adapter import OWNER
 
 EVIDENCE_PROCESS = "a1m_radar_evidenced"
 
-# The evidence stream has a single, display-only reader. JetLink still needs
+# The evidence stream has only optional alert and display readers. JetLink still needs
 # modeld and the stock service health checks regardless of the USB owner.
 _OPTIONAL = frozenset({OWNER, EVIDENCE_PROCESS})
 

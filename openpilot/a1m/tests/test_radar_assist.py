@@ -5,7 +5,7 @@ from unittest.mock import patch
 import numpy as np
 
 from opendbc.car import structs
-from opendbc.car.volkswagen.values import VolkswagenFlags
+from opendbc.car.volkswagen.values import NetworkLocation, VolkswagenFlags
 from tools.a1m.replay.legacy_radar import BRIDGE_S, Mode, PlannerAssist, RADAR_ONLY_A_MIN, RadarAssist
 from openpilot.a1m.radar_assist.evidenced import WEATHER_MS, message_fresh, update_weather
 from openpilot.a1m.radar_assist.mode import Mode as StatusMode, read_mode
@@ -22,6 +22,7 @@ MS = 1_000_000
 def cp():
   return SimpleNamespace(
     carFingerprint="VOLKSWAGEN_TIGUAN_MK3",
+    networkLocation=NetworkLocation.gateway,
     flags=int(VolkswagenFlags.MQB_EVO_GEN2),
     openpilotLongitudinalControl=True,
     longitudinalActuatorDelay=0.1,

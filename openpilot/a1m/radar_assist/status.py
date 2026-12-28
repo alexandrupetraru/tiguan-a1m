@@ -93,7 +93,7 @@ class LeadStatus:
         self.session = session
         self.sock = None
         self.reset()
-        if session > 0 and enabled_for(cp) and read_mode(params) == Mode.DISPLAY:
+        if session > 0 and enabled_for(cp) and read_mode(params) in (Mode.DISPLAY, Mode.DISPLAY_VW):
           self.sock = messaging.sub_sock("customReserved0", conflate=True)
       return self.sock is not None and self._read(sm)
     except Exception:

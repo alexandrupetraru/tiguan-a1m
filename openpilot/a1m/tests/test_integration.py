@@ -42,9 +42,10 @@ class TestA1M(unittest.TestCase):
     p.get_bool.return_value = False
     self.assertFalse(set_link(p, 1))
     self.assertFalse(a1m_settings.set_lead_status_mode(p, 1))
+    self.assertFalse(a1m_settings.set_lead_status_mode(p, 3))
     p.get_bool.return_value = True
     self.assertFalse(set_link(p, 3))
-    self.assertFalse(a1m_settings.set_lead_status_mode(p, 3))
+    self.assertFalse(a1m_settings.set_lead_status_mode(p, 4))
     p.put.assert_not_called()
     self.assertTrue(set_link(p, 2))
     p.put_bool.assert_called_once_with("AdbEnabled", False, block=True)

@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from opendbc.car.volkswagen.values import VolkswagenFlags
+from opendbc.car.volkswagen.values import NetworkLocation, VolkswagenFlags
 from openpilot.a1m.radar_assist import evidenced, status
 from openpilot.a1m.radar_assist.mode import KEY, Mode, read_mode, set_mode, should_run
 from openpilot.a1m.radar_assist.status import MS, LeadStatus
@@ -12,7 +12,7 @@ from openpilot.cereal import messaging
 
 def gateway(**kwargs):
   options = {"carFingerprint": "VOLKSWAGEN_TIGUAN_MK3", "flags": int(VolkswagenFlags.MQB_EVO_GEN2),
-             "openpilotLongitudinalControl": True, "passive": False, "dashcamOnly": False}
+             "networkLocation": NetworkLocation.gateway, "openpilotLongitudinalControl": True, "passive": False, "dashcamOnly": False}
   return SimpleNamespace(**(options | kwargs))
 
 
@@ -68,7 +68,7 @@ class TestLeadStatus(unittest.TestCase):
     old = {"A1mRadarAssistMode": 2}
     self.assertEqual(read_mode({}), Mode.OFF)
     self.assertEqual(read_mode(old), Mode.OFF)
-    for value in (None, b"bad", b"\xff", 3, -1, math.inf, 0, 1):
+    for value in (None, b"bad", b"\xff", 4, -1, math.inf, 0, 1):
       self.params = old | {KEY: value}
       self.view = LeadStatus()
       self.assertFalse(self.tick())
@@ -78,7 +78,7 @@ class TestLeadStatus(unittest.TestCase):
     self.assertFalse(should_run(False, {KEY: 2}, self.cp))
 
   def test_other_vehicles_and_receive_only(self):
-    for flags in ({"carFingerprint": "OTHER"}, {"flags": 0}, {"openpilotLongitudinalControl": False},
+    for flags in ({"carFingerprint": "OTHER"}, {"flags": 0}, {"networkLocation": NetworkLocation.fwdCamera}, {"openpilotLongitudinalControl": False},
                   {"passive": True}, {"dashcamOnly": True}):
       self.cp, self.view = gateway(**flags), LeadStatus()
       self.assertFalse(should_run(True, self.params, self.cp))
@@ -185,11 +185,12 @@ class TestEvidenceTiming(unittest.TestCase):
     params = SimpleNamespace(get=lambda key, **kw: 2 if key == KEY else b"")
     self.enterContext(patch.object(evidenced, "Params", return_value=params))
     self.enterContext(patch.object(evidenced, "CanBus", return_value=SimpleNamespace(ext=2, pt=0)))
-    parser = self.enterContext(patch.object(evidenced, "CANParser")).return_value
+    self.enterContext(patch.object(evidenced, "CANParser"))
+    parser = self.enterContext(patch.object(evidenced, "TiguanParser")).return_value
     self.enterContext(patch.object(evidenced, "can_capnp_to_list", return_value=[]))
     parser.update.return_value = {evidenced.ACC_LEAD_ADDR}
     parser.ts_nanos = {"ACC_19": {"Lead_Distance": 10_010 * MS}}
-    parser.vl = {"ACC_19": {"Lead_Distance": 30.}}
+    parser.vl = {"ACC_19": {"Lead_Distance": 30.}, "ACC_18": {"ACC_Status_ACC": 0}}
     data = self.enterContext(patch.object(evidenced, "messaging"))
     data.log_from_bytes.return_value = gateway()
     data.new_message.side_effect = messaging.new_message
