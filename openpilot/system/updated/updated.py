@@ -9,7 +9,6 @@ import signal
 import fcntl
 import time
 import threading
-from collections import defaultdict
 from pathlib import Path
 
 from openpilot.common.basedir import BASEDIR
@@ -229,7 +228,7 @@ def handle_agnos_update() -> None:
 class Updater:
   def __init__(self):
     self.params = Params()
-    self.branches = defaultdict(str)
+    self.branches: dict[str, str] = {}
     self._has_internet: bool = False
 
   @property
@@ -249,23 +248,20 @@ class Updater:
     }.get((HARDWARE.get_device_type(), b), b)
     return b
 
+  def _matches_target(self, path: str, branch: str) -> bool:
+    return self.get_branch(path) == branch and self.get_commit_hash(path) == self.branches.get(branch)
+
   @property
   def update_ready(self) -> bool:
-    consistent_file = Path(os.path.join(FINALIZED, ".overlay_consistent"))
-    if consistent_file.is_file():
-      hash_mismatch = self.get_commit_hash(BASEDIR) != self.branches[self.target_branch]
-      branch_mismatch = self.get_branch(BASEDIR) != self.target_branch
-      on_target_branch = self.get_branch(FINALIZED) == self.target_branch
-      return ((hash_mismatch or branch_mismatch) and on_target_branch)
-    return False
+    branch = self.target_branch
+    return (Path(FINALIZED, ".overlay_consistent").is_file() and self._matches_target(FINALIZED, branch)
+            and not self._matches_target(BASEDIR, branch))
 
   @property
   def update_available(self) -> bool:
-    if os.path.isdir(OVERLAY_MERGED) and len(self.branches) > 0:
-      hash_mismatch = self.get_commit_hash(OVERLAY_MERGED) != self.branches[self.target_branch]
-      branch_mismatch = self.get_branch(OVERLAY_MERGED) != self.target_branch
-      return hash_mismatch or branch_mismatch
-    return False
+    # A failed download can leave the scratch checkout at the target without a usable update.
+    branch = self.target_branch
+    return branch in self.branches and not self._matches_target(BASEDIR, branch) and not self.update_ready
 
   def get_branch(self, path: str) -> str:
     return run(["git", "rev-parse", "--abbrev-ref", "HEAD"], path).rstrip()
@@ -350,7 +346,7 @@ class Updater:
       self._has_internet = False
 
     setup_git_options(OVERLAY_MERGED)
-    output = run(["git", "ls-remote", "--heads"], OVERLAY_MERGED)
+    output = run(["git", "ls-remote", "--heads", "origin"], OVERLAY_MERGED)
 
     self.branches.clear()
     for line in output.split('\n'):
@@ -359,16 +355,28 @@ class Updater:
       if x is not None and x.group('branch_name') not in excluded_branches:
         self.branches[x.group('branch_name')] = x.group('commit_sha')
 
-    cur_branch = self.get_branch(OVERLAY_MERGED)
-    cur_commit = self.get_commit_hash(OVERLAY_MERGED)
+    cur_branch = self.get_branch(BASEDIR)
+    cur_commit = self.get_commit_hash(BASEDIR)
     new_branch = self.target_branch
+    # The launcher checks this marker on boot, including after a cancelled branch switch.
+    if Path(FINALIZED, ".overlay_consistent").is_file() and not self.update_ready:
+      set_consistent_flag(False)
+    if new_branch not in self.branches:
+      raise RuntimeError(f"Branch {new_branch!r} missing from origin")
     new_commit = self.branches[new_branch]
     if (cur_branch, cur_commit) != (new_branch, new_commit):
       cloudlog.info(f"update available, {cur_branch} ({str(cur_commit)[:7]}) -> {new_branch} ({str(new_commit)[:7]})")
     else:
       cloudlog.info(f"up to date on {cur_branch} ({str(cur_commit)[:7]})")
 
-  def fetch_update(self) -> None:
+  def fetch_update(self) -> bool:
+    branch = self.target_branch
+    if branch not in self.branches:
+      raise RuntimeError(f"No remote commit for branch {branch!r}")
+    if not self.update_available:
+      cloudlog.info("target already installed or staged, skipping download")
+      return False
+
     cloudlog.info("attempting git fetch inside staging overlay")
 
     self.params.put("UpdaterState", "downloading...", block=True)
@@ -381,9 +389,10 @@ class Updater:
 
     run(["git", "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], OVERLAY_MERGED)
 
-    branch = self.target_branch
     git_fetch_output = run(["git", "fetch", "origin", branch], OVERLAY_MERGED)
     cloudlog.info("git fetch success: %s", git_fetch_output)
+    if run(["git", "rev-parse", "FETCH_HEAD"], OVERLAY_MERGED).strip() != self.branches.get(branch):
+      raise RuntimeError("Remote branch changed during fetch, retrying on next check")
 
     cloudlog.info("git reset in progress")
     # Check out without running the installed LFS client, the new checkout installs its own below
@@ -405,6 +414,9 @@ class Updater:
       lfs = os.path.join(OVERLAY_MERGED, "tools/lfs.sh")
       run([lfs, "pull"] if os.path.isfile(lfs) else ["git", "lfs", "pull"], OVERLAY_MERGED)
 
+    if self.target_branch != branch or not self._matches_target(OVERLAY_MERGED, branch):
+      raise RuntimeError("Update target changed during download")
+
     # TODO: show agnos download progress
     if AGNOS:
       handle_agnos_update()
@@ -412,7 +424,11 @@ class Updater:
     # Create the finalized, ready-to-swap update
     self.params.put("UpdaterState", "finalizing update...", block=True)
     finalize_update()
+    if not self.update_ready:
+      set_consistent_flag(False)
+      raise RuntimeError("Finalized update does not match the selected target")
     cloudlog.info("finalize success!")
+    return True
 
 
 def main() -> None:
@@ -481,8 +497,7 @@ def main() -> None:
           cloudlog.info("skipping fetch, connection metered")
         elif wait_helper.user_request == UserRequest.CHECK:
           cloudlog.info("skipping fetch, only checking")
-        else:
-          updater.fetch_update()
+        elif updater.fetch_update():
           write_time_to_param(params, "UpdaterLastFetchTime")
         update_failed_count = 0
       except subprocess.CalledProcessError as e:
