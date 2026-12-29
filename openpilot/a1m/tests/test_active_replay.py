@@ -1,11 +1,15 @@
 import unittest
 
-from opendbc.car import DT_CTRL, gen_empty_fingerprint, structs
+from opendbc.can import CANPacker
+from opendbc.car import Bus, DT_CTRL, gen_empty_fingerprint, structs
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.volkswagen.interface import CarInterface
 from opendbc.car.volkswagen.tiguan import EXT_SIGNATURES, PROFILE_SIGNATURES, apply_manual_profile
+from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.controls.lib.latcontrol_curvature import LatControlCurvature
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl, LongCtrlState
+from openpilot.selfdrive.selfdrived.events import ET, AudibleAlert, EventName
+from openpilot.selfdrive.selfdrived.state import State, StateMachine
 from tools.a1m.validation.active_replay import MODEL, ReplayState, make_control
 
 
@@ -41,6 +45,35 @@ class TestActiveReplay(unittest.TestCase):
     self.cs.steerFaultTemporary = False
     self.replay.selfdrive_active = False
     self.assertFalse(self.tick().latActive)
+
+  def test_tiguan_fault_disables_both_axes_and_blocks_resume(self):
+    # Drive 129: the driver took over one tick after the rack faulted.
+    packer = CANPacker(self.ci.can_parsers[Bus.pt].dbc_name)
+    car_events = CarEvents(self.cp)
+    machine = StateMachine()
+    machine.state = State.enabled
+    self.cs.gearShifter = structs.CarState.GearShifter.drive
+    self.cs.cruiseState.enabled = True
+    cc = self.tick()
+    for frame, status in enumerate((4, 2, 2, 6, 6, 6, 2)):
+      previous = self.cs.as_reader()
+      self.cs = previous.as_builder()
+      qfk = packer.make_can_msg("QFK_01", 0, {"LatCon_HCA_Status": status})
+      parsed = self.ci.update([(self.replay.time, [qfk])])
+      self.cs.steerFaultTemporary = parsed.steerFaultTemporary
+      self.cs.steerFaultPermanent = parsed.steerFaultPermanent
+      self.cs.steeringPressed = frame in (4, 5)
+      self.cs.buttonEnable = frame >= 5
+      events = car_events.update(self.cs, previous, cc)
+      self.replay.selfdrive_enabled, self.replay.selfdrive_active = machine.update(events)
+      cc = self.tick()
+      self.assertEqual((cc.enabled, cc.latActive, cc.longActive), (frame < 3,) * 3)
+      if frame == 3:
+        self.assertIn(EventName.steerUnavailable, events.names)
+        alert, = events.create_alerts([ET.IMMEDIATE_DISABLE])
+        self.assertEqual(alert.audible_alert, AudibleAlert.warningImmediateSystem)
+      if self.cs.buttonEnable:
+        self.assertIn(ET.NO_ENTRY, machine.current_alert_types)
 
   def test_long_state_precedes_current_acceleration(self):
     self.assertEqual(self.tick().actuators.longControlState, LongCtrlState.off)
