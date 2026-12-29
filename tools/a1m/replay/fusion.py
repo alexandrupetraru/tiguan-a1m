@@ -23,7 +23,7 @@ import numpy as np
 import zstandard
 
 from openpilot.cereal import log
-from opendbc.car import gen_empty_fingerprint
+from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.volkswagen.interface import CarInterface
 from opendbc.car.volkswagen.radar_interface import RadarInterface
 from opendbc.car.volkswagen.tiguan import apply_manual_profile
@@ -92,6 +92,7 @@ class Messages(dict):
 
 
 NO_ERRORS = log.RadarState.new_message().radarErrors
+NO_FACTORY_ACC = structs.RadarData.FactoryAcc()
 
 
 class Stack:
@@ -100,12 +101,13 @@ class Stack:
     self.radard = RadarD(cp.radarDelay)
     self.planner = LongitudinalPlanner(cp, cs.vEgo, cs.aEgo)
 
-  def update(self, sm, points):
-    self.radard.update(sm, SimpleNamespace(points=points, errors=NO_ERRORS))
+  def update(self, sm, points, factory_acc=NO_FACTORY_ACC):
+    self.radard.update(sm, SimpleNamespace(points=points, errors=NO_ERRORS, factoryAcc=factory_acc))
     planner_sm = Messages()
     planner_sm.update(sm)
     planner_sm.logMonoTime = sm.logMonoTime
     planner_sm["radarState"] = self.radard.radar_state
+    planner_sm["customReserved1"] = self.radard.selected_message().customReserved1
     self.planner.update(planner_sm)
     return float(self.planner.output_a_target), bool(self.planner.output_should_stop)
 
@@ -150,7 +152,7 @@ def run_segment(job):
     if camera is None or fusion is None:
       camera, fusion = Stack(cp, cs), Stack(cp, cs)
     a_camera, stop_camera = camera.update(sm, [])
-    a_fusion, stop_fusion = fusion.update(sm, list(radar.points))
+    a_fusion, stop_fusion = fusion.update(sm, list(radar.points), radar.factoryAcc)
     target = fusion.radard.selected
     lead = model.leadsV3[0]
     rows.append((sm.logMonoTime["modelV2"] * 1e-9, cs.vEgo, cs.aEgo, cs.brakePressed, cs.gasPressed, sm["selfdriveState"].enabled,

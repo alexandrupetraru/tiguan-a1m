@@ -9,11 +9,14 @@ VW radar (ACC_19, ACC_18, object lists on bus 2)
   -> tiguan_radar.py in opendbc: one tracked target, or a radar error
   -> radarTracks -> radard: leadOne = camera lead, unchanged
                             leadTwo = radar target, if it is accepted and more urgent than the camera's second lead
-  -> planner, MPC, car controller and safety code: unchanged
+VW's own ACC request (ACC_18, ACC_19)
+  -> tiguan_radar.py -> radard: does the camera or the object list support the vehicle?
+  -> factory_acc.py in the planner: converted to openpilot's distance, one more candidate that can only brake
+MPC, car controller and safety code: unchanged
 ```
 
-The planner follows the most cautious of both leads, the model and the set speed. A radar target can therefore add
-braking and never acceleration. Traffic lights, launches and collision warnings only depend on the camera.
+The planner follows the most cautious of both leads, VW's request, the model and the set speed. The radar can therefore
+add braking and never acceleration. Traffic lights, launches and collision warnings only depend on the camera.
 
 ## Radar target
 
@@ -38,6 +41,28 @@ lists only remove that confirmation.
 
 Most stopped objects that only the radar sees are not in the way, which is why they do not cause braking.
 
+## VW's own ACC request
+
+VW's ACC keeps calculating while openpilot drives. Its radar measures speed directly, so it knows at once that a new
+vehicle is slow or stopped. openpilot only receives the distance and needs about half a second for that.
+
+The request depends on the distance level that is set in the car. Over 566 minutes in 31 drives it follows
+`0.67 * (distance - gap) / speed + 0.23 * relative speed` within about 0.3 m/s², where the gap is 1.36 times the
+distance that the car shows for the level. That factor comes from drives in which VW's ACC was in control. The driving profile itself is not
+in the data. The gear program is its only trace: D and E give the same request on average and differ by at most
+0.15 m/s² within a level, and there are only 35 seconds with S.
+
+The request is used only when
+
+- VW's ACC is active, follows a vehicle and does not brake for its set speed,
+- radard has accepted the vehicle, or the camera sees one at that distance (probability 0.5, or 0.2 if VW asks for
+  0.8 m/s² or more), and there is no lane change,
+- this car is faster than 3 m/s and the driver does not accelerate.
+
+It is converted to the distance that is set in openpilot, applied with at most 3 m/s³ and released with 1.5 m/s³.
+Braking is limited to 1.25 m/s² more than the vehicle needs, or 1.5 m/s² while its speed is unknown, since VW's request
+can grow to 3.5 m/s² when it is ignored for a while. Without a request everything works as described above.
+
 ## Losing the radar
 
 Missing, short or frozen radar messages are a `canError`. VW's own fault states 6 and 7, rejected ACC_18 frames, and
@@ -58,8 +83,27 @@ python tools/a1m/replay/fusion.py closed-loop rlog.zst --start 10611.2
 The first two keep the recorded motion, so the car does not react to the new plan. The last one simulates one approach
 in which it does.
 
+## Compared with VW's ACC
+
+193 approaches in 16 drives in which openpilot was in control and at least 1 m/s² of braking was needed, judged with
+hindsight. Missing braking is the average shortfall over the following 1.5 s.
+
+| | Needed braking covered within 3 s | Missing braking | Same, new vehicles (23) |
+| --- | --- | --- | --- |
+| Camera only | 62 % | 0.61 m/s² | 0.91 m/s² |
+| Radar target only | 79 % | 0.57 m/s² | 0.78 m/s² |
+| Radar target and VW's request | 84 % | 0.48 m/s² | 0.45 m/s² |
+| VW's ACC, converted to openpilot's distance | 56 % | 0.70 m/s² | 0.37 m/s² |
+| VW's ACC with its own setting, mostly level 4 or 5 | 92 % | 0.29 m/s² | 0.34 m/s² |
+
+VW's ACC with a long distance brakes earlier than openpilot, because it keeps about twice the time gap. For new
+vehicles it remains slightly ahead. The price of the request is a firmer feel: the 99.9th percentile of the command
+jerk rises from 2.1 (camera only) and 2.5 to 3.0 m/s³.
+
 ## Limits
 
+- This is based on recordings and simulations. VW's ACC is a tested product with its own safeguards, this is not.
+- VW's request exists only while VW's ACC is active in the background. After a VW fault it stays away until a restart.
 - The radar offers one target, chosen by VW. With a wrong target or none, the camera is on its own.
 - Beyond 80 m the radar and camera agree only about 70 to 75 % of the time.
 - There are few recordings of stopped vehicles above 60 km/h. The railway crossing of drive 126 is the main one.

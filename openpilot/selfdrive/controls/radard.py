@@ -31,6 +31,11 @@ SELECTED_MAX_OFFSET = 1.2        # m from the planned path, closer than this is 
 SELECTED_COMFORT_BRAKE = 2.5     # m/s^2, to compare leads as the MPC does
 SELECTED_LAUNCH_SPEED = 1.0      # m/s
 SELECTED_LAUNCH_AGREEMENT = 2.0  # m
+FACTORY_BRAKING = -0.8           # m/s^2, when the car's own ACC asks for this, a vague camera lead is enough to confirm it
+FACTORY_LEAD_PROB = 0.2
+FACTORY_MAX_EXTRA = 1.25         # m/s^2 beyond the braking that is needed. Ignored for long enough, the request can grow to -3.5
+FACTORY_MAX_NEW = 1.5            # m/s^2 while the speed of a new vehicle is not known yet
+FACTORY_MIN_GAP = 4.             # m, to the vehicle once this car is no longer faster
 
 
 class SelectedState:
@@ -148,6 +153,10 @@ class SelectedTrack(Track):
     return SelectedState.REJECTED
 
 
+def uses_factory_radar(CP) -> bool:
+  return CP.carFingerprint == VOLKSWAGEN.VOLKSWAGEN_TIGUAN_MK3 and not CP.radarUnavailable
+
+
 def laplacian_pdf(x: float, mu: float, b: float):
   b = max(b, 1e-4)
   return math.exp(-abs(x-mu)/b)
@@ -233,6 +242,8 @@ class RadarD:
     self.selected: SelectedTrack | None = None
     self.selected_state = SelectedState.NONE
     self.selected_applied = False
+    self.factory_acc = None
+    self.factory_confirmed = False
     self.kalman_params = KalmanParams(DT_MDL)
     self.lead_prob_filters = [FirstOrderFilter(0.0, 0.2, DT_MDL) for _ in range(2)]
 
@@ -274,6 +285,7 @@ class RadarD:
 
     selected = next((pt for pt in rr.points if pt.selected), None)
     self.selected_state, self.selected_applied = SelectedState.NONE, False
+    self.factory_acc, self.factory_confirmed = rr.factoryAcc, False
     if selected is None:
       self.selected = None
     else:
@@ -318,6 +330,24 @@ class RadarD:
             self.radar_state.leadTwo = lead
             self.selected_applied = True
 
+      self.factory_confirmed = self.ready and rr.factoryAcc.active and self.confirm_factory(rr.factoryAcc, sm['modelV2'])
+
+  def confirm_factory(self, acc, model: capnp._DynamicStructReader) -> bool:
+    """The car's own ACC is quick but also brakes for vehicles beside our path, so something else has to see the vehicle."""
+    if model.meta.laneChangeState != log.LaneChangeState.off:
+      return False
+    if self.selected_state not in (SelectedState.NONE, SelectedState.REJECTED):
+      return True
+    min_prob = FACTORY_LEAD_PROB if acc.accel <= FACTORY_BRAKING else .5
+    return any(f.x > min_prob and dist_sane(acc.distance, lead.x[0] - RADAR_TO_CAMERA)
+               for lead, f in zip(model.leadsV3, self.lead_prob_filters, strict=False))
+
+  def factory_limit(self) -> float:
+    if self.selected is None:
+      return -FACTORY_MAX_NEW
+    closing = max(self.v_ego - self.selected.vLead, 0.)
+    return -(FACTORY_MAX_EXTRA + closing ** 2 / (2. * max(self.selected.dRel - FACTORY_MIN_GAP, 1.)))
+
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None
 
@@ -326,7 +356,7 @@ class RadarD:
     radar_msg.radarState = self.radar_state
     pm.send("radarState", radar_msg)
 
-  def publish_selected(self, pm: messaging.PubMaster):
+  def selected_message(self) -> capnp._DynamicStructBuilder:
     assert self.radar_state is not None
 
     msg = messaging.new_message("customReserved1", valid=self.radar_state_valid)
@@ -343,7 +373,13 @@ class RadarD:
       out.radarTrackId = self.selected.identifier
       out.radarAge = self.selected.cnt * DT_MDL
       out.radarDRel, out.radarVRel = self.selected.dRel, self.selected.vRel
-    pm.send("customReserved1", msg)
+    if self.factory_acc is not None and self.factory_acc.active:
+      out.factoryConfirmed, out.factoryLimit = self.factory_confirmed, self.factory_limit()
+      out.factoryAccel, out.factoryDistance, out.factoryGap = self.factory_acc.accel, self.factory_acc.distance, self.factory_acc.gap
+    return msg
+
+  def publish_selected(self, pm: messaging.PubMaster):
+    pm.send("customReserved1", self.selected_message())
 
 
 # fuses camera and radar data for best lead detection
@@ -357,7 +393,7 @@ def main() -> None:
 
   # *** setup messaging
   sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'], poll='modelV2')
-  selected_radar = CP.carFingerprint == VOLKSWAGEN.VOLKSWAGEN_TIGUAN_MK3 and not CP.radarUnavailable
+  selected_radar = uses_factory_radar(CP)
   pm = messaging.PubMaster(['radarState'] + (['customReserved1'] if selected_radar else []))
 
   RD = RadarD(CP.radarDelay)

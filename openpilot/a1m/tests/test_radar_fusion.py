@@ -6,7 +6,11 @@ from types import SimpleNamespace
 import numpy as np
 
 from opendbc.car import structs
+from opendbc.car.volkswagen.values import CAR
 from openpilot.cereal import log, messaging
+from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.lib.factory_acc import APPLY_JERK, GAP_GAIN, RELEASE_JERK, FactoryBrake, convert
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE, get_T_FOLLOW
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA, RadarD, SelectedState
 from openpilot.selfdrive.modeld.constants import ModelConstants
@@ -16,6 +20,7 @@ from openpilot.selfdrive.selfdrived.state import StateMachine
 EventName = log.OnroadEvent.EventName
 
 NO_LEAD = (100., 20., 0.)
+STANDARD = log.LongitudinalPersonality.standard
 
 
 class SM(dict):
@@ -58,6 +63,13 @@ def radar(distance=None, speed=0., v_ego=20., y=None, selected=True, track=3):
     point.trackId, point.dRel, point.vRel = track, distance, speed - v_ego
     point.yRel, point.corroborated, point.selected = y or 0., y is not None and selected, selected
     rr.points = [point]
+  return rr
+
+
+def with_request(rr, accel, distance, gap=40.):
+  acc = structs.RadarData.FactoryAcc()
+  acc.active, acc.accel, acc.distance, acc.gap = True, accel, distance, gap
+  rr.factoryAcc = acc
   return rr
 
 
@@ -181,20 +193,89 @@ class TestSelectedTarget(unittest.TestCase):
     sent = {}
     rd.publish_selected(SimpleNamespace(send=lambda name, msg: sent.update({name: msg})))
     out = messaging.log_from_bytes(sent["customReserved1"].to_bytes()).customReserved1
-    self.assertEqual((out.schemaVersion, out.mode, out.state, out.applied, out.radarPresent, out.radarTrackId), (2, 1, SelectedState.MATCHED, True, True, 3))
+    self.assertEqual((out.schemaVersion, out.mode, out.state, out.applied, out.radarPresent, out.radarTrackId), (3, 1, SelectedState.MATCHED, True, True, 3))
+    self.assertFalse(out.factoryConfirmed)
     self.assertAlmostEqual(out.radarDRel, 78., places=3)
     self.assertAlmostEqual(out.radarVRel, -17., places=3)
+
+
+class TestFactoryRequest(unittest.TestCase):
+  def confirmed(self, accel, distance, *args, lane_change="off", rr=None):
+    return settle(SM(20., *args, lane_change=lane_change), with_request(rr or radar(), accel, distance)).factory_confirmed
+
+  def test_something_else_has_to_see_the_vehicle(self):
+    self.assertTrue(self.confirmed(-.3, 62., (60., 15., .9)))
+    self.assertTrue(self.confirmed(-.3, 62., NO_LEAD, (60., 15., .9)))
+    self.assertFalse(self.confirmed(-3., 62.))
+    self.assertFalse(self.confirmed(-3., 62., (90., 15., .9)))
+    self.assertFalse(self.confirmed(-3., 62., (60., 15., .9), lane_change="laneChangeStarting"))
+    # the object lists have it in our path
+    self.assertTrue(self.confirmed(-.3, 60., rr=radar(60., 14., y=.2)))
+    self.assertFalse(self.confirmed(-3., 60., rr=radar(60., 0.)))
+
+  def test_a_vague_camera_lead_only_confirms_firm_braking(self):
+    self.assertTrue(self.confirmed(-1.2, 62., (60., 15., .3)))
+    self.assertFalse(self.confirmed(-.5, 62., (60., 15., .3)))
+    self.assertFalse(self.confirmed(-3., 62., (60., 15., .1)))
+
+  def test_limit_depends_on_what_the_vehicle_needs(self):
+    same_speed = settle(SM(20., (60., 20., .9)), with_request(radar(60., 20.), -3.5, 60.))
+    stopped = settle(SM(20., (60., 20., .9)), with_request(radar(60., 0.), -3.5, 60.))
+    new = settle(SM(20., (60., 20., .9)), with_request(radar(), -3.5, 60.))
+    self.assertAlmostEqual(same_speed.factory_limit(), -1.25, delta=.05)
+    self.assertLess(stopped.factory_limit(), -4.)
+    self.assertAlmostEqual(new.factory_limit(), -1.5)
+
+  def test_conversion_to_our_distance(self):
+    own = STOP_DISTANCE + get_T_FOLLOW() * 20.
+    self.assertAlmostEqual(convert(-1., 30., own, 20., STANDARD), -1.)
+    self.assertAlmostEqual(convert(-1., 30., own + 20., 20., STANDARD), -1. + GAP_GAIN)
+    self.assertEqual(convert(-1., 30., own - 10., 20., STANDARD), -1.)  # never harder
+    self.assertEqual(convert(-1., 200., own + 20., 20., STANDARD), -1.)  # far away, the distance does not matter
+
+  @staticmethod
+  def follow(brake, seconds, accel=-2., v_ego=20., limit=-4., confirmed=True, gas=False, a_target=0.):
+    own = STOP_DISTANCE + get_T_FOLLOW() * v_ego
+    request = SimpleNamespace(factoryConfirmed=confirmed, factoryAccel=accel, factoryDistance=30., factoryGap=own, factoryLimit=limit)
+    return [brake.update(request, v_ego, gas, a_target, STANDARD) for _ in range(round(seconds / DT_MDL))]
+
+  def test_limited_jerk_both_ways(self):
+    brake = FactoryBrake()
+    on = self.follow(brake, 2.)
+    self.assertAlmostEqual(on[0], -APPLY_JERK * DT_MDL)
+    self.assertAlmostEqual(on[-1], -2.)
+    self.assertGreaterEqual(min(np.diff(on)), -APPLY_JERK * DT_MDL - 1e-6)
+    off = self.follow(brake, 2., confirmed=False)
+    self.assertAlmostEqual(off[0], -2. + RELEASE_JERK * DT_MDL)
+    self.assertIsNone(off[-1])
+
+  def test_starts_from_the_braking_under_way(self):
+    self.assertAlmostEqual(self.follow(FactoryBrake(), DT_MDL, a_target=-1.5)[0], -1.5 - APPLY_JERK * DT_MDL)
+
+  def test_never_acceleration_and_never_beyond_the_limits(self):
+    for accel in (2., .1, 0., -.5, -3., -7.):
+      out = [a for a in self.follow(FactoryBrake(), 4., accel) if a is not None]
+      self.assertTrue(all(-3.5 <= a < 0. for a in out))
+      self.assertEqual(bool(out), accel < 0.)
+    self.assertAlmostEqual(self.follow(FactoryBrake(), 4., -3.5, limit=-1.25)[-1], -1.25)
+
+  def test_driver_and_low_speed(self):
+    self.assertIsNone(self.follow(FactoryBrake(), 1., gas=True)[-1])
+    self.assertIsNone(self.follow(FactoryBrake(), 1., v_ego=2.)[-1])
+    brake = FactoryBrake()
+    self.follow(brake, 1.)
+    self.assertIsNone(self.follow(brake, DT_MDL, gas=True)[-1])
 
 
 class TestPlan(unittest.TestCase):
   @staticmethod
   def plan(sm, rr, frames=30):
-    cp = structs.CarParams(openpilotLongitudinalControl=True, longitudinalActuatorDelay=.3)
+    cp = structs.CarParams(openpilotLongitudinalControl=True, longitudinalActuatorDelay=.3, carFingerprint=CAR.VOLKSWAGEN_TIGUAN_MK3)
     planner, rd = LongitudinalPlanner(cp, sm["carState"].vEgo), RadarD()
     for _ in range(frames):
       sm.recv_frame["carState"] += 1
       rd.update(sm, rr)
-      sm["radarState"] = rd.radar_state
+      sm["radarState"], sm["customReserved1"] = rd.radar_state, rd.selected_message().customReserved1
       planner.update(sm)
     return planner
 
@@ -207,6 +288,27 @@ class TestPlan(unittest.TestCase):
         fusion = self.plan(sm, radar(distance * ratio, radar_speed, v_ego))
         self.assertLessEqual(fusion.output_a_target, camera.output_a_target + .05)
         self.assertTrue(fusion.output_should_stop or not camera.output_should_stop)
+
+  def test_factory_request_only_brakes(self):
+    cases = itertools.product((2., 12., 30.), ((30., 12.), (80., 25.)), (-3., -1., 0., 2.), (.2, .9), (radar(), None))
+    for v_ego, (distance, speed), accel, prob, rr in cases:
+      with self.subTest(v_ego=v_ego, distance=distance, speed=speed, accel=accel, prob=prob, settled=rr is None):
+        sm = SM(v_ego, (distance, speed, prob))
+        rr = rr or radar(distance, speed, v_ego)
+        without = self.plan(sm, with_request(rr, 3., distance))
+        request = self.plan(sm, with_request(rr, accel, distance))
+        self.assertLessEqual(request.output_a_target, without.output_a_target + .05)
+
+  def test_new_vehicle_brakes_before_its_speed_is_known(self):
+    sm = SM(18., (95., 15., .6))
+    camera, fusion = self.plan(sm, radar(), 10), self.plan(sm, with_request(radar(), -1.4, 90., 27.), 10)
+    self.assertGreater(camera.output_a_target, -.4)
+    self.assertLess(fusion.output_a_target, -1.1)
+    self.assertFalse(fusion.fcw or fusion.output_should_stop)
+
+  def test_other_cars_have_no_factory_request(self):
+    self.assertIsNone(LongitudinalPlanner(structs.CarParams(openpilotLongitudinalControl=True)).factory_brake)
+    self.assertIsNone(LongitudinalPlanner(structs.CarParams(carFingerprint=CAR.VOLKSWAGEN_TIGUAN_MK3, radarUnavailable=True)).factory_brake)
 
   def test_stopped_queue_brakes_firmly_without_a_collision_warning(self):
     sm = SM(17., (80., 14., .9))
