@@ -6,15 +6,17 @@ from unittest.mock import patch
 from opendbc.can import CANPacker
 from opendbc.car import Bus
 from opendbc.car.volkswagen.tiguan_acc import TiguanParser
+from opendbc.car.volkswagen.tiguan_radar import DBC_SCALE, RANGE_OFFSET, RANGE_SCALE
 from opendbc.car.volkswagen.values import CAR, DBC
 from openpilot.a1m.radar_assist import advisory
 from openpilot.a1m.radar_assist.advisory import ApproachAlert, SS
-from openpilot.a1m.radar_assist.approach import ApproachDetector, DURATION, MAX_AGE, MS
-from openpilot.a1m.radar_assist.evidenced import approach_warning
+from openpilot.a1m.radar_assist.approach import ApproachDetector, DURATION, MAX_AGE, MS, StoppedDetector
+from openpilot.a1m.radar_assist.evidenced import approach_warning, warning
 from openpilot.a1m.radar_assist.mode import KEY, Mode, read_mode, set_mode
 from openpilot.a1m.radar_assist.tracking import EvidenceTracker
 from openpilot.a1m.tests.test_lead_status import Inputs, gateway
 from openpilot.cereal import messaging
+from openpilot.selfdrive.controls.radard import SelectedState
 
 
 class Approach:
@@ -33,16 +35,25 @@ class Approach:
     self.lead = self.sm.lead
     self.lead.v = [14.]
     self.lead.prob = .8
-    self.raw = 93.
+    self.range = 90.5
+    self.speed = 16.
+    self.blind = StoppedDetector()
     self.t = 10_000 * MS
+    for _ in range(5):
+      self.t += 60 * MS
+      self.tracker.update(self.t * 1e-9, 0., self.cs.vEgo)
+
+  @property
+  def raw(self):
+    return (self.range + RANGE_OFFSET) / RANGE_SCALE * DBC_SCALE
 
   def sample(self, dt=60, drop=.96, exposure=50, x_ratio=1.2):
     self.t += dt * MS
-    self.raw -= drop
+    self.range -= drop
     self.sm.logMonoTime = dict.fromkeys(self.sm, self.t)
     self.md.timestampEof = self.t - exposure * MS
     self.md.frameId += 1
-    self.lead.x = [(self.raw - 2.5) * x_ratio + 1.52]
+    self.lead.x = [self.range * x_ratio + 1.52]
     return self.tracker.update(self.t * 1e-9, self.raw, self.cs.vEgo)
 
   def tick(self, request=-1.75, age=0, **kwargs):
@@ -55,9 +66,9 @@ class TestApproach(unittest.TestCase):
     a = Approach()
     # Quantized VW distance can hold several reports between changes.
     results = [a.tick(drop=2.21 if i % 2 else 0.) for i in range(15)]
-    self.assertFalse(any(results[:10]))
-    self.assertTrue(all(results[10:]))
-    self.assertEqual(len(set(results[10:])), 1)
+    self.assertFalse(any(results[:9]))
+    self.assertTrue(all(results[9:]))
+    self.assertEqual(len(set(results[9:])), 1)
     self.assertAlmostEqual(a.tracker.evidence.v_rel, -18., delta=2.)
     self.assertEqual(a.tick(x_ratio=1.51), results[-1])  # small range jitter after onset
     self.assertEqual(a.tick(x_ratio=1.75), 0)
@@ -65,18 +76,18 @@ class TestApproach(unittest.TestCase):
   def test_one_prompt_then_rearm_after_clear(self):
     a = Approach()
     first = [a.tick() for _ in range(68)]
-    onset = first[10]
+    onset = first[9]
     self.assertTrue(onset)
     self.assertEqual(set(first), {0, onset})
     self.assertEqual(first.count(onset), DURATION // (60 * MS))
     for _ in range(60):
       self.assertEqual(a.tick(request=0., drop=0.), 0)
-    a.raw = 90.
+    a.range = 87.5
     self.assertTrue(any(a.tick() for _ in range(16)))
 
   def test_distinct_frames_required(self):
     a = Approach()
-    for _ in range(10):
+    for _ in range(9):
       self.assertFalse(a.tick())
     self.assertFalse(a.tick(exposure=110))  # same camera exposure
     self.assertTrue(a.tick())
@@ -110,10 +121,10 @@ class TestApproach(unittest.TestCase):
 
   def test_a_new_target_needs_its_own_history(self):
     a = Approach()
-    for _ in range(10):
+    for _ in range(9):
       self.assertFalse(a.tick())
-    a.raw -= 25.
-    self.assertFalse(any(a.tick() for _ in range(10)))
+    a.range -= 25.
+    self.assertFalse(any(a.tick() for _ in range(9)))
     self.assertTrue(a.tick())
     a.lead.prob = .1
     self.assertFalse(a.tick())
@@ -175,6 +186,72 @@ class TestApproach(unittest.TestCase):
           ev.can_valid = parser.can_valid
           onsets.append(approach_warning(a.ds, parser, a.sm, ev, a.t))
         self.assertEqual(any(onsets), failure == "none")
+
+
+class TestWithFusion(unittest.TestCase):
+  """The radar fusion acts on most targets. Only what it leaves to the driver may prompt."""
+
+  def stopped(self, distance=45., speed=14.):
+    a = Approach()
+    a.cs.vEgo, a.range, a.lead.prob, a.speed = speed, distance, .02, speed
+    a.cc.actuators.accel = 0.
+    return a
+
+  def tick(self, a, state=SelectedState.REJECTED, applied=False, age=0, fusion=True):
+    ev = a.sample(drop=a.speed * .06)
+    msg = messaging.new_message("customReserved1").customReserved1
+    msg.state, msg.applied = state, applied
+    a.sm["customReserved1"] = msg
+    a.sm.valid["customReserved1"] = a.sm.alive["customReserved1"] = True
+    a.sm.logMonoTime["customReserved1"] = a.t - age * MS
+    with patch("openpilot.a1m.radar_assist.evidenced.approach_warning", return_value=getattr(a, "approach", 0)):
+      return warning(a.ds, a.blind, fusion, None, a.sm, ev, a.t)
+
+  def test_one_prompt_for_a_stopped_object_the_camera_misses(self):
+    a = self.stopped()
+    onsets = [self.tick(a) for _ in range(40)]
+    onset = max(onsets)
+    self.assertTrue(onset)
+    self.assertEqual(set(onsets), {0, onset})
+    self.assertAlmostEqual(onsets.count(onset) * 60 * MS, DURATION, delta=61 * MS)
+    # Firm braking is needed, but there is still room for it
+    seen = 45. - 14. * .06 * (onsets.index(onset) + 1)
+    self.assertGreater(14. ** 2 / 2. / (seen - 3.), 2.)
+    self.assertLess(14. ** 2 / 2. / (seen - 3.), 5.)
+
+  def test_silent_when_handled_far_moving_or_driver_acts(self):
+    for name, change in (
+      ("applied", {"applied": True, "state": SelectedState.MATCHED}), ("no target", {"state": SelectedState.NONE}),
+      ("matched but not applied", {"state": SelectedState.MATCHED}), ("stale", {"age": 151}), ("off", {"fusion": False}),
+    ):
+      with self.subTest(name):
+        a = self.stopped()
+        self.assertFalse(any(self.tick(a, **change) for _ in range(25)))
+    for name, target, field, value in (
+      ("brake", "cs", "brakePressed", True), ("gas", "cs", "gasPressed", True), ("blinker", "cs", "leftBlinker", True),
+      ("bend", "cs", "yawRate", .08), ("disengaged", "cc", "longActive", False), ("lane change", "md.meta", "laneChangeState", "preLaneChange"),
+      ("already braking", "cc.actuators", "accel", -1.5),
+    ):
+      with self.subTest(name):
+        a = self.stopped()
+        obj = a
+        for part in target.split("."):
+          obj = getattr(obj, part)
+        setattr(obj, field, value)
+        self.assertFalse(any(self.tick(a) for _ in range(25)))
+    a = self.stopped(distance=120.)
+    self.assertFalse(any(self.tick(a) for _ in range(25)))
+    for closing in (8., 24.):  # a slower vehicle, an oncoming one
+      a = self.stopped(distance=45.)
+      a.speed = closing
+      self.assertFalse(any(self.tick(a) for _ in range(20)))
+
+  def test_approach_prompt_is_silent_while_the_fusion_brakes(self):
+    a = self.stopped(distance=120.)
+    a.approach = 5
+    self.assertEqual(self.tick(a, state=SelectedState.MATCHED), 5)
+    self.assertEqual(self.tick(a, state=SelectedState.MATCHED, applied=True), 0)
+    self.assertEqual(self.tick(a, state=SelectedState.MATCHED, applied=True, age=200), 5)
 
 
 class TestApproachAlert(unittest.TestCase):

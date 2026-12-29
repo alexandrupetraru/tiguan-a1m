@@ -1,16 +1,11 @@
 """ACC_19 evidence tracking. The factory message contains range only; speed is filtered."""
 
-import math
 from dataclasses import dataclass
 
-from opendbc.car.volkswagen.lead_observer import (
-  ACC_LEAD_MIN_DIST,
-  ACC_LEAD_OFFSET,
-  ACC_LEAD_STALE_S,
-  AccLeadTracker,
-)
+from opendbc.car.volkswagen.tiguan_radar import RangeTracker, lead_range
 
 MOVING_V = 4.0
+STALE_S = 0.5
 
 
 @dataclass(slots=True)
@@ -29,65 +24,59 @@ class Evidence:
 
 
 class EvidenceTracker:
+  """The tracker of the radar interface, on carState speed since this process has no wheel speeds."""
+
   def __init__(self):
-    self.tracker = AccLeadTracker()
+    self.tracker = RangeTracker()
     self.evidence = Evidence()
-    self._track_id = -1
-    self._first_t = 0.0
     self._last_out_t: float | None = None
 
-  def reset(self) -> None:
-    self.tracker.reset()
+  def _lost(self) -> None:
     self.evidence.present = False
-    self.evidence.fresh = False
-    self.evidence.track_id = self.tracker.track_id
     self.evidence.track_age = 0.0
     self.evidence.moving_for = 0.0
     self._last_out_t = None
 
+  def reset(self) -> None:
+    self.tracker.reset()
+    self._lost()
+    self.evidence.fresh = False
+
   def update(self, t: float, raw_distance: float, v_ego: float) -> Evidence:
-    out = self.tracker.update(t, raw_distance)
+    ev = self.evidence
+    ev.fresh = True
+    distance = lead_range(raw_distance)
+    self.tracker.drive(t, v_ego)
+    self.tracker.measure(t, distance)
+    if distance is None:
+      self._lost()
+      return ev
 
-    if not (math.isfinite(raw_distance) and ACC_LEAD_MIN_DIST < raw_distance):
-      self.evidence.present = False
-      self.evidence.fresh = True
-      self.evidence.track_age = 0.0
-      self.evidence.moving_for = 0.0
-      self._last_out_t = None
-      return self.evidence
+    if self.tracker.track_id != ev.track_id:
+      ev.track_id = self.tracker.track_id
+      self._lost()
+    ev.can_valid = True
+    ev.radar_time_ns = max(0, int(t * 1e9))
 
-    if self.tracker.track_id != self._track_id:
-      self._track_id = self.tracker.track_id
-      self._first_t = t
-      self._last_out_t = None
-      self.evidence.moving_for = 0.0
+    target = self.tracker.target(t)
+    state = self.tracker.x
+    if target is None or state is None:
+      ev.present = False
+      return ev
 
-    self.evidence.can_valid = True
-    self.evidence.fresh = True
-    self.evidence.track_id = self._track_id
-    self.evidence.track_age = max(0.0, t - self._first_t)
-    self.evidence.radar_time_ns = max(0, int(t * 1e9))
-
-    if out is None:
-      self.evidence.present = False
-      return self.evidence
-
-    distance, v_rel = out
-    v_lead = max(0.0, v_ego + v_rel)
-    if self._last_out_t is not None:
-      dt = min(max(t - self._last_out_t, 0.0), 0.2)
-      if v_lead >= MOVING_V:
-        self.evidence.moving_for += dt
+    speed = state[1]  # signed, an oncoming object must not look stopped
+    if self._last_out_t is not None and speed >= MOVING_V:
+      ev.moving_for += min(max(t - self._last_out_t, 0.0), 0.2)
     self._last_out_t = t
-
-    self.evidence.present = True
-    self.evidence.d_rel = max(distance - ACC_LEAD_OFFSET, 0.1)
-    self.evidence.v_rel = float(v_rel)
-    return self.evidence
+    ev.present = True
+    ev.track_age = target.age
+    ev.d_rel = target.distance
+    ev.v_rel = speed - v_ego
+    return ev
 
   def mark_stale(self) -> None:
     self.reset()
 
   @staticmethod
   def stale_after() -> float:
-    return ACC_LEAD_STALE_S
+    return STALE_S

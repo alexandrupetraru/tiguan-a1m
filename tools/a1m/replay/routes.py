@@ -72,7 +72,7 @@ def segment(path, gateway):
       stats['lateral_inhibited'] += int(not active)
     factory = ci.CS.factory
     if state.accFaulted or not factory.complete:
-      if state.cruiseState.available or state.cruiseState.enabled or state.cruiseState.standstill or ci.CS.observation is not None:
+      if state.cruiseState.available or state.cruiseState.enabled or state.cruiseState.standstill:
         raise RuntimeError('invalid factory state reported as usable')
     if factory.radar in (6, 7) and not state.accFaulted:
       raise RuntimeError('factory fault masked')
@@ -82,7 +82,7 @@ def segment(path, gateway):
     if ci.apply(controls, e.logMonoTime)[1]:
       raise RuntimeError('unexpected output')
     stats.update(samples=1, can_valid=int(state.canValid), moving=int(state.vEgo > 1),
-                 tracked=int(ci.CS.observation is not None), override=int(state.steeringPressed),
+                 override=int(state.steeringPressed),
                  factory_acc=int(state.cruiseState.enabled), fault=int(state.steerFaultPermanent))
   return stats
 

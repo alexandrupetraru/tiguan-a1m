@@ -5,18 +5,19 @@ import time
 import openpilot.cereal.messaging as messaging
 from opendbc.can import CANParser
 from opendbc.car import Bus, structs
-from opendbc.car.volkswagen.lead_observer import ACC_LEAD_ADDR
 from opendbc.car.volkswagen.tiguan_acc import TiguanParser
 from opendbc.car.volkswagen.values import DBC, CanBus
-from openpilot.a1m.radar_assist.approach import ApproachDetector
+from openpilot.a1m.radar_assist.approach import MAX_AGE, ApproachDetector, StoppedDetector
 from openpilot.a1m.radar_assist.mode import should_run
 from openpilot.a1m.radar_assist.tracking import EvidenceTracker
 from openpilot.a1m.radar_assist.weather import WeatherTracker
 from openpilot.common.params import Params
 from openpilot.common.realtime import Priority, Ratekeeper, config_realtime_process
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.controls.radard import SelectedState
 from openpilot.selfdrive.pandad.pandad_api_impl import can_capnp_to_list
 
+ACC_LEAD_ADDR = 0x300  # ACC_19
 WEATHER_MS = 1000
 HEARTBEAT_S = 0.1
 
@@ -52,6 +53,22 @@ def approach_warning(detector, ext, sm, ev, now_ns):
                          acc["ACC_Sollbeschleunigung_02"])
 
 
+def fusion_state(sm, now_ns) -> tuple[int, bool]:
+  """What radard does with the same target, and whether the car already follows it."""
+  if not (sm.valid["customReserved1"] and sm.alive["customReserved1"] and 0 <= now_ns - sm.logMonoTime["customReserved1"] < MAX_AGE):
+    return SelectedState.NONE, False
+  fusion = sm["customReserved1"]
+  return fusion.state, fusion.applied
+
+
+def warning(detector, stopped, fusion, ext, sm, ev, now_ns):
+  # Both detectors run on every range, so that they keep their history while the other one or the fusion acts
+  state, applied = fusion_state(sm, now_ns) if fusion else (SelectedState.NONE, False)
+  approach = approach_warning(detector, ext, sm, ev, now_ns)
+  blind = stopped.update(now_ns, sm, ev) if state == SelectedState.REJECTED else stopped.clear()
+  return 0 if applied else approach or blind
+
+
 def main() -> None:
   config_realtime_process(5, Priority.CTRL_LOW)
   params = Params()
@@ -66,11 +83,12 @@ def main() -> None:
     CanBus(CP).pt,
   )
   sock = messaging.sub_sock("can", timeout=20)
-  sm = messaging.SubMaster(["carState", "carControl", "modelV2"], poll="carState")
+  fusion = not CP.radarUnavailable
+  sm = messaging.SubMaster(["carState", "carControl", "modelV2", *(["customReserved1"] if fusion else [])], poll="carState")
   pm = messaging.PubMaster(["customReserved0"])
 
   tracker = EvidenceTracker()
-  detector = ApproachDetector()
+  detector, stopped = ApproachDetector(), StoppedDetector()
   weather = WeatherTracker()
   rk = Ratekeeper(100, print_delay_threshold=None)
   last_acc_mono = 0.0
@@ -118,7 +136,7 @@ def main() -> None:
       out.wipers = bool(ev.wipers)
       if new_range and detector is not None:
         try:
-          out.approachWarningNs = approach_warning(detector, ext, sm, ev, int(now * 1e9))
+          out.approachWarningNs = warning(detector, stopped, fusion, ext, sm, ev, int(now * 1e9))
         except Exception:
           detector = None
           cloudlog.exception("Disabling optional approach warning for this drive")

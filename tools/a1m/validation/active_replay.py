@@ -489,7 +489,7 @@ def make_control(cp, ci, vehicle_model, lat_control, long_control, state, replay
   return cc
 
 
-def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage: str, certify: bool = False) -> dict:
+def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage: str, certify: bool = False, radar_fusion: bool = True) -> dict:
   paths = [(index, Path(raw_path)) for index, raw_path in segments]
   first_events, first_partial = read_events(paths[0][1])
   topology, fingerprint = route_topology(first_events)
@@ -528,7 +528,7 @@ def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage:
       if not apply_manual_profile(cp, 1, False):
         raise RuntimeError("camera manual profile failed after topology validation")
   elif topology == "gateway":
-    if not apply_manual_profile(cp, 2, alpha_long):
+    if not apply_manual_profile(cp, 2, alpha_long, radar=radar_fusion):
       raise RuntimeError("gateway manual profile failed after topology validation")
   elif run_mode != "passive":
     raise RuntimeError(f"cannot run {run_mode} on unknown topology")
@@ -631,7 +631,8 @@ def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage:
       if radar is not None:
         stats["radar_outputs"] += 1
         stats["radar_points"] += len(radar.points)
-        if len(radar.points):
+        stats["radar_errors"] += int(radar.errors.canError)
+        if len(radar.points) > int(not cp.radarUnavailable) or not all(point.selected for point in radar.points):
           errors.append(f"unexpected radar point at {event.logMonoTime}")
 
       cc = make_control(cp, ci, vehicle_model, lat_control, long_control, state, replay, engage, alpha_long)
@@ -809,7 +810,7 @@ def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage:
   if unexpected:
     errors.append(f"unexpected TX addresses: {[hex(addr) for addr in unexpected]}")
 
-  if stats["radar_points"]:
+  if stats["radar_points"] and cp.radarUnavailable:
     errors.append("radar interface published points")
   if stats["bad_accel"] or stats["bad_curvature"]:
     errors.append("controller command limits violated")
@@ -853,9 +854,9 @@ def replay_route(route: str, segments: list[tuple[int, str]], mode: str, engage:
 
 
 def _worker(args):
-  route, segments, mode, engage, certify = args
+  route, segments, mode, engage, certify, radar_fusion = args
   try:
-    return replay_route(route, segments, mode, engage, certify)
+    return replay_route(route, segments, mode, engage, certify, radar_fusion)
   except Exception as exc:
     return {
       "route": route,
@@ -872,13 +873,14 @@ def main() -> int:
   parser.add_argument("--mode", choices=("auto", "active-long", "stock-lateral", "passive"), default="auto")
   parser.add_argument("--engage", choices=("recorded", "moving"), default="recorded")
   parser.add_argument("--certify", action="store_true")
+  parser.add_argument("--no-radar", action="store_true", help="As with the radar fusion setting off")
   parser.add_argument("--jobs", type=int, default=4)
   parser.add_argument("--output", type=Path)
   args = parser.parse_args()
 
   lifecycle = run_safety_lifecycle_checks()
   routes = discover_routes(args.roots)
-  work = [(route, [(index, str(path)) for index, path in segments], args.mode, args.engage, args.certify)
+  work = [(route, [(index, str(path)) for index, path in segments], args.mode, args.engage, args.certify, not args.no_radar)
           for route, segments in routes.items()]
 
   results = []

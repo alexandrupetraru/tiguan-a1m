@@ -4,7 +4,7 @@ The vehicle port remains passive. The recording audit and the receive interface 
 
 ## What changed in the passive interface
 
-The [factory state reader](../../opendbc_repo/opendbc/car/volkswagen/tiguan_acc.py) observes the selected ACC source and the powertrain state independently. A fault from either suppresses cruise availability, the displayed set speed and the range estimate. Short, oversized or parser-rejected frames and stale data cannot renew status. A known fault survives a missing sample. Restoring set speed requires a new display frame. The range estimator has to reacquire the target.
+The [factory state reader](../../opendbc_repo/opendbc/car/volkswagen/tiguan_acc.py) observes the selected ACC source and the powertrain state independently. A fault from either suppresses cruise availability and the displayed set speed. Short, oversized or parser-rejected frames and stale data cannot renew status. A known fault survives a missing sample. Restoring set speed requires a new display frame.
 
 Stopped regulation requires both statuses at 3, stationary wheels, ESC motion state 3, a hold request and a current VMM_02 hold indication. This is a conservative observation for replay. It cannot authorize brake release. ESP_21 remains an independent observation. The stock FCW and AEB signals remain separate. No warning suppression, transmit control, automatic restart or panda policy was added.
 

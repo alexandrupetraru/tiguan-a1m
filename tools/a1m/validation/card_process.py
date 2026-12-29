@@ -29,7 +29,7 @@ REQUIRED_STOCK = {(0x303, 0), (0x397, 0)}
 PROCESS_ERROR = re.compile(r"(?im)^(?:traceback|fatal|exception|error:)|uncaught exception|process crashed")
 
 
-def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start: bool = False) -> dict:
+def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start: bool = False, radar: bool = True) -> dict:
   import openpilot.selfdrive.test.process_replay.process_replay as pr
 
   old_generate = pr.generate_environ_config
@@ -79,6 +79,7 @@ def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start:
               "A1mVehicle": vehicle,
               "A1mHarness": harness,
               "AlphaLongitudinalEnabled": alpha_long,
+              "A1mRadarFusion": radar,
             },
             disable_progress=True,
           )
@@ -134,6 +135,8 @@ def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start:
     elif kind == "radarTracks":
       radar_points += len(event.radarTracks.points)
       stats["radar_tracks"] += 1
+      stats["radar_errors"] += int(event.radarTracks.errors.canError)
+      stats["unexpected_radar_points"] += sum(not point.selected for point in event.radarTracks.points) + max(len(event.radarTracks.points) - 1, 0)
     elif kind == "sendcan":
       sendcan_valid = bool(event.valid)
       stats["sendcan_events"] += 1
@@ -182,8 +185,11 @@ def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start:
   else:
     raise RuntimeError(f"unsupported manual test profile vehicle={vehicle} harness={harness}")
 
-  if radar_points:
-    raise RuntimeError(f"radarTracks published {radar_points} points")
+  radar_used = radar and alpha_long and harness == 2
+  if final_params["radarUnavailable"] == radar_used:
+    raise RuntimeError(f"wrong radar profile: {final_params}")
+  if (radar_points and not radar_used) or stats["unexpected_radar_points"]:
+    raise RuntimeError(f"radarTracks published {radar_points} points, {stats['unexpected_radar_points']} unexpected")
   if stats["bad_sendcan_length"]:
     raise RuntimeError(f"invalid sendcan output: {dict(stats)}")
   if required_pairs and stats["valid_sendcan_frames"] == 0:
@@ -217,6 +223,7 @@ def main() -> int:
   parser.add_argument("--harness", type=int, default=2)
   parser.add_argument("--no-alpha-long", action="store_true")
   parser.add_argument("--cold-start", action="store_true")
+  parser.add_argument("--no-radar", action="store_true", help="As with the radar fusion setting off")
   parser.add_argument("--json", type=Path)
   args = parser.parse_args()
 
@@ -225,14 +232,14 @@ def main() -> int:
   failed = False
   for path in args.paths:
     try:
-      result = replay(path, args.vehicle, args.harness, alpha_long, args.cold_start)
+      result = replay(path, args.vehicle, args.harness, alpha_long, args.cold_start, not args.no_radar)
     except Exception as exc:
       failed = True
       result = {"path": str(path), "ok": False, "error": f"{type(exc).__name__}: {exc}"}
     results.append(result)
     print(f"{path}: ok={result.get('ok')} {result.get('error', '')}".rstrip(), flush=True)
 
-  manifest = {"alpha_long": alpha_long, "cold_start": args.cold_start, "vehicle": args.vehicle, "harness": args.harness,
+  manifest = {"alpha_long": alpha_long, "radar": not args.no_radar, "cold_start": args.cold_start, "vehicle": args.vehicle, "harness": args.harness,
               "results": results}
   if args.json:
     args.json.parent.mkdir(parents=True, exist_ok=True)

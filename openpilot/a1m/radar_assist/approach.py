@@ -1,10 +1,10 @@
-"""Early driver advisory for a large VW/vision closing disagreement. No control outputs."""
+"""Early driver advisories for what neither the camera nor the radar fusion brakes for. No control outputs."""
 
 import math
 from collections import deque
 
 from opendbc.car.structs import CarState
-from opendbc.car.volkswagen.lead_observer import ACC_LEAD_MAX_DIST, ACC_LEAD_MIN_DIST, ACC_LEAD_OFFSET, ACC_LEAD_SETTLE_S
+from opendbc.car.volkswagen.tiguan_radar import SETTLE, lead_range
 from openpilot.a1m.radar_assist.tracking import Evidence
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 
@@ -12,6 +12,10 @@ MS = 1_000_000
 MAX_AGE = 150 * MS
 DURATION = 1500 * MS
 REARM = 3_000 * MS
+STOPPED_CONFIRM = 300 * MS
+STOPPED_SPEED = 3.    # m/s
+STOPPED_GAP = 3.      # m, to the object once stopped
+FIRM_BRAKING = 2.     # m/s^2
 FORWARD = (CarState.GearShifter.drive, CarState.GearShifter.sport, CarState.GearShifter.eco, CarState.GearShifter.manumatic)
 
 
@@ -78,9 +82,10 @@ class ApproachDetector:
   def update(self, now: int, sm, ev: Evidence, raw: float, request_ns: int, request: float) -> int:
     """Return the original onset timestamp while the single prompt is relevant, otherwise zero."""
     t = ev.radar_time_ns
-    if not (ev.can_valid and ev.fresh and ev.track_id >= 0 and 0 < t <= now <= t + 100 * MS
+    distance = lead_range(raw)
+    if not (distance is not None and ev.can_valid and ev.fresh and ev.track_id >= 0 and 0 < t <= now <= t + 100 * MS
             and 0 < request_ns <= now < request_ns + 60 * MS and -7.22 < request <= 3.
-            and ACC_LEAD_MIN_DIST < raw < ACC_LEAD_MAX_DIST and math.isfinite(ev.track_age)):
+            and math.isfinite(ev.track_age)):
       return self.clear()
     if not all(sm.valid[k] and sm.alive[k] and 0 < sm.logMonoTime[k] <= now <= sm.logMonoTime[k] + age * MS
                for k, age in (("carState", 60), ("carControl", 60), ("modelV2", 120))):
@@ -98,10 +103,10 @@ class ApproachDetector:
       prior_t, prior_d = self.history[-1]
       if t <= prior_t or image < self.previous_image or request_ns < self.previous_request:
         return self.clear()
-      if ev.track_id != self.track or not (25 * MS < t - prior_t <= 100 * MS and 0 <= prior_d - raw <= max(4., .25 * c.vEgo)):
+      if ev.track_id != self.track or not (25 * MS < t - prior_t <= 100 * MS and 0 <= prior_d - distance <= max(4., .25 * c.vEgo)):
         self.clear()
     self.track = ev.track_id
-    self.history.append((t, raw))
+    self.history.append((t, distance))
 
     lead = md.leadsV3[0]
     if not (len(lead.x) and len(lead.y) and len(lead.v) and lead.probTime == 0):
@@ -120,8 +125,8 @@ class ApproachDetector:
     # The range band rejects gross mismatches but cannot certify target identity.
     # Allow for quantization and camera jitter at the boundary only after onset.
     tolerance = x / 3. + (2. if self.started else 0.)
-    compatible = abs(x - (raw - ACC_LEAD_OFFSET)) <= tolerance
-    if not (compatible and ev.present and ev.track_age >= ACC_LEAD_SETTLE_S and 0.1 < ev.d_rel < ACC_LEAD_MAX_DIST
+    compatible = abs(x - distance) <= tolerance
+    if not (compatible and ev.present and ev.track_age >= SETTLE and ev.d_rel > 0.1
             and 4. <= closing <= 1.2 * c.vEgo and request <= -.5 and a - request >= .5):
       self.previous_image = self.previous_request = self.started = 0
       return 0
@@ -145,4 +150,38 @@ class ApproachDetector:
     # changed target, driver intervention or stale data. Never restart on the same risk.
     if self.started and (now - self.started >= DURATION or v + closing < 2. or ev.d_rel > 7. * closing):
       self.started = 0
+    return self.started
+
+
+class StoppedDetector:
+  """A stopped object ahead that the radar follows and the camera does not see.
+
+  The fusion does not brake for these, since most of them are not in our way. One prompt for each.
+  """
+
+  def __init__(self):
+    self.warned = -1
+    self.clear()
+
+  def clear(self) -> int:
+    self.since = self.started = 0
+    return 0
+
+  def update(self, now: int, sm, ev: Evidence) -> int:
+    """Only while the fusion rejects the target. Returns the onset timestamp like ApproachDetector."""
+    c, cc = sm["carState"], sm["carControl"]
+    if not (all(sm.valid[k] and sm.alive[k] and 0 <= now - sm.logMonoTime[k] <= age * MS
+                for k, age in (("carState", 60), ("carControl", 60), ("modelV2", 120)))
+            and ev.can_valid and ev.fresh and ev.present and 0 <= now - ev.radar_time_ns <= 100 * MS
+            and ev.track_age >= .5 and abs(c.vEgo + ev.v_rel) < STOPPED_SPEED
+            and driver_eligible(c) and cc.enabled and cc.longActive and cc.actuators.accel > -1.
+            and not sm["modelV2"].meta.laneChangeState.raw):
+      return self.clear()
+    if self.started:
+      return self.started if now - self.started < DURATION and ev.track_id == self.warned else self.clear()
+    if ev.track_id == self.warned or c.vEgo ** 2 / 2. < FIRM_BRAKING * max(ev.d_rel - STOPPED_GAP, 1.):
+      return self.clear()
+    self.since = self.since or now
+    if now - self.since >= STOPPED_CONFIRM:
+      self.started, self.warned = now, ev.track_id
     return self.started

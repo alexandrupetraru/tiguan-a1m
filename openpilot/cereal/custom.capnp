@@ -28,11 +28,11 @@ struct CustomReserved0 @0x81c2f05a394cf4af {
 }
 
 struct CustomReserved1 @0xaedffd8f31e7b55d {
-  # A1M radar-assist state. Published by radard for route evidence and shadow mode.
-  schemaVersion @0 :UInt16 = 1;
-  mode @1 :UInt8;
-  state @2 :UInt8;       # 0 unavailable, 1 vision only, 2 matched, 3 bridge, 4 radar only
-  applied @3 :Bool;      # true when the fused lead replaced radarState.leadOne
+  # Tiguan radar fusion. Published by radard, so that every drive can be audited.
+  schemaVersion @0 :UInt16 = 2;
+  mode @1 :UInt8;        # 1 while the fusion is on
+  state @2 :UInt8;       # 0 no radar target, 1 rejected (camera only), 2 matched by the camera, 3 low speed, 4 radar only
+  applied @3 :Bool;      # true when the radar target replaced radarState.leadTwo. leadOne is never replaced
   radarPresent @4 :Bool;
   radarTrackId @5 :Int32 = -1;
   radarAge @6 :Float32;

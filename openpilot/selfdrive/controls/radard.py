@@ -7,6 +7,7 @@ from typing import Any
 import capnp
 from openpilot.cereal import messaging, log
 from opendbc.car.structs import car
+from opendbc.car.volkswagen.values import CAR as VOLKSWAGEN
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL, Priority, config_realtime_process
@@ -24,6 +25,20 @@ SPEED, ACCEL = 0, 1     # Kalman filter states enum
 V_EGO_STATIONARY = 4.   # no stationary object flag below this speed
 
 RADAR_TO_CAMERA = 1.52  # RADAR is ~ 1.5m ahead from center of mesh frame
+
+# target selected by the car's own ACC
+SELECTED_MAX_OFFSET = 1.2        # m from the planned path, closer than this is in our way
+SELECTED_COMFORT_BRAKE = 2.5     # m/s^2, to compare leads as the MPC does
+SELECTED_LAUNCH_SPEED = 1.0      # m/s
+SELECTED_LAUNCH_AGREEMENT = 2.0  # m
+
+
+class SelectedState:
+  NONE = 0          # no radar target
+  REJECTED = 1      # not trusted, camera only
+  MATCHED = 2       # the camera sees a lead at the same distance
+  LOW_SPEED = 3     # close ahead at low speed
+  RADAR_ONLY = 4    # a moving vehicle in our path that the camera does not see
 
 
 class KalmanParams:
@@ -105,9 +120,41 @@ class Track:
     return ret
 
 
+class SelectedTrack(Track):
+  """The one vehicle that the car's own ACC has selected. Its lateral position is only known while corroborated."""
+  path_y = 0.
+
+  def get_state(self, v_ego: float, corroborated: bool, model: capnp._DynamicStructReader, lead_probs: list[float]) -> int:
+    if len(model.position.x):
+      self.path_y = -float(np.interp(self.dRel + RADAR_TO_CAMERA, model.position.x, model.position.y))
+
+    # The car keeps its old target while it leaves the lane
+    if model.meta.laneChangeState != log.LaneChangeState.off:
+      return SelectedState.REJECTED
+
+    # The camera confirms that something is there. Its speed can be far off, so that is not compared.
+    for lead, prob in zip(model.leadsV3, lead_probs, strict=False):
+      vision_dist = lead.x[0] - RADAR_TO_CAMERA
+      if prob > .5 and dist_sane(self.dRel, vision_dist):
+        # The camera sees sooner that a stopped vehicle starts to move
+        if v_ego < SELECTED_LAUNCH_SPEED and prob > .9 and abs(self.dRel - vision_dist) < SELECTED_LAUNCH_AGREEMENT:
+          return SelectedState.REJECTED
+        return SelectedState.MATCHED
+    # Only now, not a moment ago. The car can hold on to a vehicle that has turned off and stopped being confirmed.
+    if corroborated and abs(self.yRel - self.path_y) < SELECTED_MAX_OFFSET:
+      return SelectedState.RADAR_ONLY
+    if self.potential_low_speed_lead(v_ego):
+      return SelectedState.LOW_SPEED
+    return SelectedState.REJECTED
+
+
 def laplacian_pdf(x: float, mu: float, b: float):
   b = max(b, 1e-4)
   return math.exp(-abs(x-mu)/b)
+
+
+def dist_sane(d_rel: float, vision_dist: float) -> bool:
+  return abs(d_rel - vision_dist) < max(vision_dist * .25, 5.0)
 
 
 def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks: dict[int, Track]):
@@ -125,9 +172,8 @@ def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks
 
   # if no 'sane' match is found return -1
   # stationary radar points can be false positives
-  dist_sane = abs(track.dRel - offset_vision_dist) < max([(offset_vision_dist)*.25, 5.0])
   vel_sane = (abs(track.vRel + v_ego - lead.v[0]) < 10) or (v_ego + track.vRel > 3)
-  if dist_sane and vel_sane:
+  if dist_sane(track.dRel, offset_vision_dist) and vel_sane:
     return track
   else:
     return None
@@ -176,9 +222,17 @@ def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capn
   return lead_dict
 
 
+def stopping_point(lead: dict[str, Any]) -> float:
+  # where the lead would stop, this is how the MPC ranks leads
+  return lead['dRel'] + max(lead['vLead'], 0.) ** 2 / (2 * SELECTED_COMFORT_BRAKE)
+
+
 class RadarD:
   def __init__(self, delay: float = 0.0):
     self.tracks: dict[int, Track] = {}
+    self.selected: SelectedTrack | None = None
+    self.selected_state = SelectedState.NONE
+    self.selected_applied = False
     self.kalman_params = KalmanParams(DT_MDL)
     self.lead_prob_filters = [FirstOrderFilter(0.0, 0.2, DT_MDL) for _ in range(2)]
 
@@ -199,7 +253,7 @@ class RadarD:
       self.v_ego_hist.append(self.v_ego)
       self.last_v_ego_frame = sm.recv_frame['carState']
 
-    ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points}
+    ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points if not pt.selected}
 
     # *** remove missing points from meta data ***
     for ids in list(self.tracks.keys()):
@@ -217,6 +271,16 @@ class RadarD:
       if ids not in self.tracks:
         self.tracks[ids] = Track(ids, v_lead, self.kalman_params)
       self.tracks[ids].update(rpt[0], rpt[1], rpt[2], v_lead)
+
+    selected = next((pt for pt in rr.points if pt.selected), None)
+    self.selected_state, self.selected_applied = SelectedState.NONE, False
+    if selected is None:
+      self.selected = None
+    else:
+      v_lead = selected.vRel + self.v_ego_hist[0]
+      if self.selected is None or self.selected.identifier != selected.trackId:
+        self.selected = SelectedTrack(selected.trackId, v_lead, self.kalman_params)
+      self.selected.update(selected.dRel, selected.yRel, selected.vRel, v_lead)
 
     # *** publish radarState ***
     self.radar_state_valid = sm.all_checks()
@@ -239,7 +303,20 @@ class RadarD:
           self.lead_prob_filters[i].update(lead_prob)
 
       self.radar_state.leadOne = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x, low_speed_override=True)
-      self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, self.lead_prob_filters[1].x, low_speed_override=False)
+      lead_two = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, self.lead_prob_filters[1].x, low_speed_override=False)
+      self.radar_state.leadTwo = lead_two
+
+      # The selected target can only take the place of a less urgent second lead. leadOne stays as it is, and the
+      # planner follows the most urgent of all, so this can add braking and never acceleration.
+      if self.selected is not None and selected is not None and self.ready:
+        self.selected_state = self.selected.get_state(self.v_ego, selected.corroborated, sm['modelV2'], [f.x for f in self.lead_prob_filters])
+        if self.selected_state != SelectedState.REJECTED:
+          lead = self.selected.get_RadarState()
+          if not selected.corroborated:
+            lead['yRel'] = self.selected.path_y
+          if not lead_two['present'] or stopping_point(lead) < stopping_point(lead_two):
+            self.radar_state.leadTwo = lead
+            self.selected_applied = True
 
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None
@@ -248,6 +325,25 @@ class RadarD:
     radar_msg.valid = self.radar_state_valid
     radar_msg.radarState = self.radar_state
     pm.send("radarState", radar_msg)
+
+  def publish_selected(self, pm: messaging.PubMaster):
+    assert self.radar_state is not None
+
+    msg = messaging.new_message("customReserved1", valid=self.radar_state_valid)
+    out = msg.customReserved1
+    out.mode = 1
+    out.state = self.selected_state
+    out.applied = self.selected_applied
+    out.visionLeadPresent = self.radar_state.leadOne.present
+    out.fusedLeadPresent = self.radar_state.leadTwo.present
+    if self.radar_state.leadTwo.present:
+      out.fusedDRel, out.fusedVRel = self.radar_state.leadTwo.dRel, self.radar_state.leadTwo.vRel
+    if self.selected is not None:
+      out.radarPresent = True
+      out.radarTrackId = self.selected.identifier
+      out.radarAge = self.selected.cnt * DT_MDL
+      out.radarDRel, out.radarVRel = self.selected.dRel, self.selected.vRel
+    pm.send("customReserved1", msg)
 
 
 # fuses camera and radar data for best lead detection
@@ -261,7 +357,8 @@ def main() -> None:
 
   # *** setup messaging
   sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'], poll='modelV2')
-  pm = messaging.PubMaster(['radarState'])
+  selected_radar = CP.carFingerprint == VOLKSWAGEN.VOLKSWAGEN_TIGUAN_MK3 and not CP.radarUnavailable
+  pm = messaging.PubMaster(['radarState'] + (['customReserved1'] if selected_radar else []))
 
   RD = RadarD(CP.radarDelay)
 
@@ -270,6 +367,8 @@ def main() -> None:
 
     RD.update(sm, sm['radarTracks'])
     RD.publish(pm)
+    if selected_radar:
+      RD.publish_selected(pm)
 
 
 if __name__ == "__main__":

@@ -100,7 +100,8 @@ class Car:
 
       self.CI = get_car(*self.can_callbacks, obd_callback(self.params), alpha_long_allowed, is_release, cached_params,
                         tiguan_rx_harness=self.params.get("A1mHarness") or 0,
-                        tiguan_platform=self.params.get("A1mVehicle") or 0)
+                        tiguan_platform=self.params.get("A1mVehicle") or 0,
+                        tiguan_radar=self.params.get_bool("A1mRadarFusion"))
       self.RI = interfaces[self.CI.CP.carFingerprint].RadarInterface(self.CI.CP)
       self.CP = self.CI.CP
 

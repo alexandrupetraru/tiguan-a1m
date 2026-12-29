@@ -37,6 +37,11 @@ class A1mLayout(Widget):
       lambda: tr("Tiguan gateway. A1M shows a lost lead silently and chimes for rapid closing. A1M + VW also requests a dash chime. No added braking."),
       [lambda: tr("Off"), lambda: tr("Log"), "A1M", "A1M + VW"], 0, 256,
       callback=lambda i: set_lead_status_mode(p, i))
+    self.radar_fusion = toggle_item(
+      lambda: tr("Radar fusion"),
+      lambda: tr("Tiguan gateway. AutoSpeed also brakes for the vehicle that the car's radar follows. The radar can only add braking. " +
+                 "AutoSpeed cannot be used while the radar is blocked or faulty. Takes effect at next start."),
+      initial_state=p.get_bool("A1mRadarFusion"), callback=lambda value: self.write("A1mRadarFusion", value), enabled=ui_state.is_offroad)
     for item in (self.link, self.vehicle, self.harness, self.lead_status):
       item.action_item.set_enabled(ui_state.is_offroad)
     self.charge = toggle_item(lambda: tr("Charge phone"), initial_state=p.get_bool("JetlinkChargePhone"),
@@ -54,7 +59,7 @@ class A1mLayout(Widget):
     self.clear_destination = button_item(lambda: tr("Clear destination"), lambda: tr("CLEAR"), None,
                                          callback=self._clear_destination,
                                          enabled=lambda: ui_state.is_offroad() and ui_state.params.get("NavDestination") is not None)
-    self._scroller = Scroller([self.vehicle, self.harness, self.lead_status,
+    self._scroller = Scroller([self.vehicle, self.harness, self.radar_fusion, self.lead_status,
                                text_item(lambda: tr("Control mode"), lambda: self._mode_text()),
                                self.link,
                                text_item(lambda: tr("Link status"), lambda: self.status), self.charge, self.nav,

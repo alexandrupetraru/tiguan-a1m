@@ -12,7 +12,8 @@ from openpilot.cereal import messaging
 
 def gateway(**kwargs):
   options = {"carFingerprint": "VOLKSWAGEN_TIGUAN_MK3", "flags": int(VolkswagenFlags.MQB_EVO_GEN2),
-             "networkLocation": NetworkLocation.gateway, "openpilotLongitudinalControl": True, "passive": False, "dashcamOnly": False}
+             "networkLocation": NetworkLocation.gateway, "openpilotLongitudinalControl": True, "passive": False, "dashcamOnly": False,
+             "radarUnavailable": True}
   return SimpleNamespace(**(options | kwargs))
 
 

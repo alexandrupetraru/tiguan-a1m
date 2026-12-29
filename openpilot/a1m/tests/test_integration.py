@@ -159,6 +159,34 @@ class TestA1M(unittest.TestCase):
       settings.A1mLayout.write("A1mHarness", 1)
       p.put.assert_not_called()
 
+  def test_radar_fusion_setting(self):
+    from openpilot.a1m.ui import settings
+    self.assertIn('{"A1mRadarFusion", {PERSISTENT, BOOL, "1"}}', (ROOT / "openpilot/common/params_keys.h").read_text())
+    p = Mock()
+    p.get.return_value = 0
+    p.get_bool.side_effect = lambda key: key in ("A1mRadarFusion", "IsOffroad")
+    built = {}
+
+    def toggle(title, *args, **kwargs):
+      built[title()] = kwargs
+      return Mock()
+
+    widgets = {name: Mock() for name in ("multiple_button_item", "button_item", "text_item", "Scroller")}
+    with patch.multiple(settings, tr=lambda text: text, toggle_item=toggle, **widgets), patch.object(settings.ui_state, "params", p), \
+         patch.object(settings.ui_state, "is_offroad", return_value=True) as offroad:
+      layout = settings.A1mLayout()
+      self.assertIn(layout.radar_fusion, widgets["Scroller"].call_args.args[0])
+      item = built["Radar fusion"]
+      self.assertTrue(item["initial_state"])
+      self.assertTrue(item["enabled"]())
+      item["callback"](False)
+      p.put.assert_called_once_with("A1mRadarFusion", False, block=True)
+      p.reset_mock()
+      offroad.return_value = False
+      self.assertFalse(item["enabled"]())
+      item["callback"](True)
+      p.put.assert_not_called()
+
   def test_destination_description(self):
     from openpilot.a1m.ui import settings
     p = Mock()

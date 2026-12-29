@@ -2,8 +2,9 @@
 
 The optional A1M process reads VW dashboard range, factory ACC demand and
 camera estimates. It publishes only `customReserved0`. Neither indication can
-select a lead, command the car, hold a stop or start moving. AutoSpeed and
-the factory safety systems retain their existing roles.
+select a lead, command the car, hold a stop or start moving. Braking for the
+radar target is the job of the [radar fusion](../../../docs/a1m/RADAR_FUSION.md).
+The prompts only cover what it leaves to the driver.
 
 Both indications can be missing, late or mistaken. An adjacent object can
 look like a vehicle in the current lane. Keep watching traffic and brake
@@ -62,6 +63,16 @@ hook in `Controls.publish` forwards that marker's sound through
 quiet. It adds no takeover text or FCW indication and leaves `ACC_19` alone.
 Cluster playback without text still needs confirmation on physical hardware.
 
+The prompt stays silent while the radar fusion already brakes for the target.
+
+### Stopped objects that the camera misses
+
+With the radar fusion on, the same prompt appears once for a stopped radar
+target that the camera does not see, when stopping for it would take at least
+2 m/s² and nobody is braking yet. The fusion does not brake for these. In the
+recorded drives (16 hours) this happened three times, and only one of them was
+in the way.
+
 ## Lead unconfirmed
 
 **Lead unconfirmed** means a previously matched camera lead is no longer
@@ -98,7 +109,9 @@ availability. Always rely on direct observation of traffic.
 
 Keep the planner, RadarD, actuation and safety logic independent of both
 indications. The two optional readers use nonblocking subscriptions outside
-the stock health checks. `customReserved1` remains registered to read historical logs.
+the stock health checks. RadarD publishes its decision about the radar target in
+`customReserved1`. The evidence process only reads it to stay silent. Schema
+version 1 of that message is from the previous branch.
 The former Assist logic and planner adapter live under `tools/a1m/replay` for
 offline comparisons of older recordings. The old replay CLIs reproduce the
 previous branch and do not test the live display.

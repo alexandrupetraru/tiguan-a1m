@@ -287,7 +287,6 @@ class TestRadarFusion(unittest.TestCase):
   def test_status_event_round_trip(self):
     msg = messaging.new_message("customReserved1")
     msg.valid = True
-    msg.customReserved1.schemaVersion = 1
     msg.customReserved1.mode = 1
     msg.customReserved1.state = 2
     msg.customReserved1.applied = False
