@@ -16,11 +16,13 @@ from openpilot.cereal import log, messaging
 from openpilot.common.params import ParamKeyType, Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.bend_speed import (
-  APPLY_JERK, LATERAL_ACCEL, LATERAL_ACCEL_WARNING, MAX_BRAKE, PARAM, RELEASE_JERK, BendSpeed, bend_mode, path_curvature,
+  APPLY_JERK, DONE_JERK, LATERAL_ACCEL, LATERAL_ACCEL_WARNING, MAX_BRAKE, PARAM, RELEASE_JERK, BendSpeed, bend_mode, needed_accel, path_curvature,
 )
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.selfdrive.selfdrived.events import ET, Events
 
+EventName = log.OnroadEvent.EventName
 TIGUAN = structs.CarParams(carFingerprint=CAR.VOLKSWAGEN_TIGUAN_MK3, openpilotLongitudinalControl=True)
 TIMES = np.array(ModelConstants.T_IDXS)
 
@@ -73,7 +75,7 @@ class TestBendSpeed(unittest.TestCase):
             self.assertGreater(v_ego ** 2 / radius, 2.5)  # too fast without it
             inside = (x >= 150.) & (x <= 230.)
             self.assertLess((v[inside] ** 2 / radius).max(), lateral_accel + .2)
-            self.assertGreater((v[inside] ** 2 / radius).min(), lateral_accel * .6)  # and no crawling
+            self.assertGreater((v[inside] ** 2 / radius).min(), lateral_accel * .8)  # and no crawling
             self.assertGreaterEqual(request.min(), -MAX_BRAKE)
 
   def test_nothing_on_a_straight_or_in_an_easy_bend(self):
@@ -91,8 +93,22 @@ class TestBendSpeed(unittest.TestCase):
     self.assertAlmostEqual(out[0], -APPLY_JERK * DT_MDL)
     self.assertGreaterEqual(min(np.diff(out)), -APPLY_JERK * DT_MDL - 1e-6)
     self.assertAlmostEqual(out[-1], -MAX_BRAKE)
-    straight = [bend.update(*path_curvature(model(20.)), 20., False, 0.) for _ in range(3)]
-    self.assertAlmostEqual(straight[0], -MAX_BRAKE + RELEASE_JERK * DT_MDL)
+    wider = bend.update(*path_curvature(model(20., 60., 130.)), 20., False, -MAX_BRAKE)  # still a little too fast
+    self.assertAlmostEqual(wider, -MAX_BRAKE + RELEASE_JERK * DT_MDL)
+    straight = [bend.update(*path_curvature(model(20.)), 20., False, 0.) for _ in range(60)]
+    self.assertAlmostEqual(straight[0], wider + DONE_JERK * DT_MDL)  # off the brakes
+    self.assertAlmostEqual(straight[30] - straight[29], RELEASE_JERK * DT_MDL)  # and gently back to speed
+    self.assertEqual(straight[-1], ACCEL_MAX)
+
+  def test_what_is_under_way_counts(self):
+    path = path_curvature(model(20., 60., 130.))
+    asked = [needed_accel(20., *path, 1.9, accel) for accel in (1., 0., -1., -2.)]
+    self.assertTrue(all(np.diff(asked) > 0.))
+
+  def test_no_jab_for_a_small_excess_just_before_the_bend(self):
+    # 2 km/h too fast 12 m before it
+    speed = np.sqrt(1.9 * 100.)
+    self.assertGreater(needed_accel(speed + .55, *path_curvature(model(speed + .55, 12., 100.)), 1.9), -1.)
 
   def test_single_bad_frame_is_harmless(self):
     bend = BendSpeed(1.9)
@@ -133,7 +149,7 @@ class TestAlert(unittest.TestCase):
     clock.start()
     self.addCleanup(clock.stop)
 
-  def run_alert(self, seconds=1., lat=True, long=False, gas=True, a_target=0., mode=1, stock=False, path=None, cp=TIGUAN, language="main_en"):
+  def run_alert(self, seconds=1., lat=True, long=False, gas=True, a_target=0., mode=1, stock=None, path=None, cp=TIGUAN, language="main_en"):
     alert = BendAlert(cp, FakeParams({PARAM: mode, "LanguageSetting": language}))
     values = {"modelV2": path or model(18., 40., 100.), "carControl": SimpleNamespace(latActive=lat, longActive=long),
               "longitudinalPlan": SimpleNamespace(aTarget=a_target), "controlsState": SimpleNamespace(desiredCurvature=0.)}
@@ -142,8 +158,9 @@ class TestAlert(unittest.TestCase):
     for i in range(round(seconds * 100)):
       sm = SimpleNamespace(updated={"modelV2": i % 5 == 0}, valid={"modelV2": True}, __getitem__=None)
       ss = log.SelfdriveState.new_message(enabled=True, active=True)
-      if stock:
-        ss.alertText1, ss.alertType = "BRAKE!", "fcw/permanent"
+      if stock is not None:  # as selfdrived fills it
+        ss.alertText1, ss.alertText2, ss.alertSize, ss.alertStatus = stock.alert_text_1, stock.alert_text_2, stock.alert_size, stock.alert_status
+        ss.alertType, ss.alertSound, ss.alertHudVisual = stock.alert_type, stock.audible_alert, stock.visual_alert
       alert.apply(ss, cs, Messages(values, sm.updated, sm.valid))
       out.append(ss)
       self.now += .01
@@ -167,9 +184,24 @@ class TestAlert(unittest.TestCase):
   def test_speaks_up_when_autospeed_is_not_enough(self):
     self.assertTrue(any(ss.alertType == ALERT_TYPE for ss in self.run_alert(long=True, gas=False, a_target=-.3)))
 
-  def test_other_alerts_go_first(self):
-    self.assertEqual({ss.alertType for ss in self.run_alert(stock=True)}, {"fcw/permanent"})
+  @staticmethod
+  def stock_alert(event, kind):
+    events = Events()
+    events.add(event)
+    alert, = events.create_alerts([kind])
+    return alert
 
+  def test_other_alerts_go_first(self):
+    for event, kind in ((EventName.fcw, ET.PERMANENT), (EventName.steerSaturated, ET.WARNING), (EventName.driverDistracted1, ET.PERMANENT)):
+      stock = self.stock_alert(event, kind)
+      self.assertEqual({ss.alertType for ss in self.run_alert(stock=stock)}, {stock.alert_type})
+
+  def test_silent_override_alerts_do_not_hide_it(self):
+    # selfdrived has one of them all the time while the driver is on the accelerator or the wheel
+    for event, kind in ((EventName.gasPressedOverride, ET.OVERRIDE_LONGITUDINAL), (EventName.steerOverride, ET.OVERRIDE_LATERAL)):
+      shown = [ss for ss in self.run_alert(stock=self.stock_alert(event, kind)) if ss.alertType == ALERT_TYPE]
+      self.assertTrue(shown)
+      self.assertEqual((str(shown[0].alertSound), str(shown[0].alertHudVisual)), ("prompt", "steerRequired"))
 
   def test_way_to_the_instrument_cluster(self):
     from openpilot.selfdrive.controls.controlsd import Controls

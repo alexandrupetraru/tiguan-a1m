@@ -85,8 +85,10 @@ class BendAlert:
     try:
       now = time.monotonic()
       self._update(sm, cs, now)
-      # Any other alert goes first. The warning is not kept for later.
-      if not (now - self.start < SHOW and ss.enabled and ss.active) or ss.alertType or ss.alertText1 or ss.alertSound.raw or ss.alertHudVisual.raw:
+      # Any other alert goes first. The warning is not kept for later. While the driver is on the accelerator or the wheel,
+      # which is when it matters most, there is an alert without any text or sound that does not count.
+      other = ss.alertText1 or ss.alertSize.raw or ss.alertSound.raw or ss.alertHudVisual.raw
+      if other or not (now - self.start < SHOW and ss.enabled and ss.active):
         return
       ss.alertText1 = self.text
       ss.alertSize = SS.AlertSize.small

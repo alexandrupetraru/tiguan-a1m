@@ -27,8 +27,9 @@ prove that the rack is safe there.
 [bend_speed.py](../../openpilot/selfdrive/controls/lib/bend_speed.py) is one more candidate of the planner. The planner
 takes the lowest of all, so it can only slow the car down. It takes the curvature and distance of every point of the
 model's path within 5 s, the speed that keeps the point at the aim, and the constant braking that reaches this speed in
-time. It brakes with at most 2.5 m/s² and holds the speed inside the bend. The curvature of far points is raised by up
-to 30 %, because the model sees less of a bend the further away it is:
+time. It brakes with at most 2.5 m/s² and holds the speed inside the bend. The braking that is already under way counts,
+and once no more is needed it comes off the brakes quickly, so that the car does not become slower than necessary. The
+curvature of far points is raised by up to 30 %, because the model sees less of a bend the further away it is:
 
 | Before the bend | The model saw at least 60 % of its real curvature (76 bends) |
 | --- | --- |
@@ -44,6 +45,8 @@ wide in 26 of 57 bends.
 
 [bend_alert.py](../../openpilot/a1m/bend_alert.py) warns if the bend still needs 2.5 m/s² or more within 3 s while
 openpilot steers. That is mostly the case when the driver is on the accelerator, since the slowdown does nothing then.
+selfdrived always has a silent alert without text while the driver is on the accelerator or the wheel. It does not hide
+the warning.
 While AutoSpeed controls the speed, its planned braking is taken into account. The A1M shows "Sharp bend: prepare to
 take over" with its prompt sound. The instrument cluster shows VW's request to take over the steering with its gong
 (`LDW_02`, text 8 and `LDW_Gong`). Other alerts go first. In drive 129 it would have come 3.7 s before the fault.
@@ -58,10 +61,11 @@ It runs the real code on recordings, with a car that slows down. Result for 16.5
 
 | | Normal | Aggressive |
 | --- | --- | --- |
-| Bends with AutoSpeed in control at 2.5 m/s² or more | 16 -> 0 of 21, highest 2.19 | 15 -> 0 of 20, highest 2.31 |
-| Typical speed difference in these bends | 8 km/h | 7 km/h |
-| Slowdowns without a real bend | 24 | 20 |
-| Extra time | 25 s per hour | 22 s per hour |
+| Bends with AutoSpeed in control at 2.5 m/s² or more | 17 -> 0 of 22, highest 2.29 | 17 -> 0 of 22, highest 2.40 |
+| Typical speed difference in these bends | 8 km/h | 6 km/h |
+| Slower than the tightest point needs | 1.7 km/h, at most 5.4 | 1.6 km/h, at most 5.4 |
+| Slowdowns without a real bend | 13 | 13 |
+| Extra time | 21 s per hour | 19 s per hour |
 | Warnings in 9.6 h of steering | 0 | 1 |
 
 At the recorded speeds the warning would have come 70 times.

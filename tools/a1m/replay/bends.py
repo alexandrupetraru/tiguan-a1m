@@ -77,7 +77,7 @@ def simulate(job):
     elif not c["lat"][i]:
       warnings["recorded"].reset()
 
-  x, v, a, queue = position[0], c["v"][0], 0., [0.] * DELAY
+  x, v, a, plan, queue = position[0], c["v"][0], 0., 0., [0.] * DELAY
   while x < position[-1] - 1.:
     i = min(max(int(np.searchsorted(position, x, side="right")) - 1, 0), n - 1)
     if c["v"][i] < CRAWL:
@@ -87,11 +87,11 @@ def simulate(job):
       speed[i:j] = c["v"][i:j]
       if j >= n:
         break
-      x, v, a, queue = position[j] + 1e-3, c["v"][j], 0., [0.] * DELAY
+      x, v, a, plan, queue = position[j] + 1e-3, c["v"][j], 0., 0., [0.] * DELAY
       bend.reset()
       continue
     follow = float(np.clip((c["v"][i] - v) * .8 + recorded_accel[i], -3.5, 1.2))
-    limit = bend.update(distance[i], curvature[i], v, bool(c["gas"][i]), a)
+    limit = bend.update(distance[i], curvature[i], v, bool(c["gas"][i]), plan)
     plan = follow if limit is None else min(follow, limit)
     if limit is not None and limit < follow:
       asked[i] = min(asked[i], limit)
