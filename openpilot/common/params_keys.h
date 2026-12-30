@@ -12,6 +12,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"A1mRadarAssistMode", {PERSISTENT, INT, "0"}},
     {"A1mLeadStatusMode", {PERSISTENT, INT, "0"}},
     {"A1mRadarFusion", {PERSISTENT, BOOL, "1"}},
+    {"A1mBendMode", {PERSISTENT, INT, "1"}},
     {"A1mNavigation", {PERSISTENT, BOOL, "0"}},
     {"JetlinkLink", {PERSISTENT, INT, "0"}},
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},

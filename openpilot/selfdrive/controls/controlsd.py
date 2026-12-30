@@ -170,9 +170,11 @@ class Controls:
     hudControl.leadDistanceBars = self.sm['selfdriveState'].personality.raw + 1
     hudControl.visualAlert = self.sm['selfdriveState'].alertHudVisual
     # Optional Tiguan cluster chime. Never forward a generic prompt or flag an FCW.
-    if (self.sm['selfdriveState'].alertType == "a1mApproachVw/warning" and self.sm.valid['selfdriveState'] and self.sm.alive['selfdriveState']
+    chime = {"a1mApproachVw/warning": car.CarControl.HUDControl.AudibleAlert.prompt,
+             "a1mBend/warning": car.CarControl.HUDControl.AudibleAlert.promptRepeat}.get(self.sm['selfdriveState'].alertType)
+    if (chime is not None and self.sm.valid['selfdriveState'] and self.sm.alive['selfdriveState']
         and self.sm['selfdriveState'].alertSound == log.SelfdriveState.AudibleAlert.prompt):
-      hudControl.audibleAlert = car.CarControl.HUDControl.AudibleAlert.prompt
+      hudControl.audibleAlert = chime
 
     hudControl.rightLaneVisible = True
     hudControl.leftLaneVisible = True

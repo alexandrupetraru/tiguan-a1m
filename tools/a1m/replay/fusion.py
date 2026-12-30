@@ -29,6 +29,7 @@ from opendbc.car.volkswagen.radar_interface import RadarInterface
 from opendbc.car.volkswagen.tiguan import apply_manual_profile
 from opendbc.car.volkswagen.values import CAR, NetworkLocation
 from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.lib.bend_speed import LATERAL_ACCEL
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.controls.radard import RadarD
 
@@ -97,9 +98,9 @@ NO_FACTORY_ACC = structs.RadarData.FactoryAcc()
 
 class Stack:
   """radard and the planner for one configuration."""
-  def __init__(self, cp, cs):
+  def __init__(self, cp, cs, bend_lateral_accel=None):
     self.radard = RadarD(cp.radarDelay)
-    self.planner = LongitudinalPlanner(cp, cs.vEgo, cs.aEgo)
+    self.planner = LongitudinalPlanner(cp, cs.vEgo, cs.aEgo, bend_lateral_accel=bend_lateral_accel)
 
   def update(self, sm, points, factory_acc=NO_FACTORY_ACC):
     self.radard.update(sm, SimpleNamespace(points=points, errors=NO_ERRORS, factoryAcc=factory_acc))
@@ -142,7 +143,7 @@ def ticks(path, bus):
 
 
 def run_segment(job):
-  row, out = job
+  row, out, bend_mode = job
   bus = int(row["factory_bus"])
   camera: Stack | None = None
   fusion: Stack | None = None
@@ -150,7 +151,7 @@ def run_segment(job):
   for sm, radar, cp, spent in ticks(row["rlog"], bus):  # noqa: B007
     cs, model = sm["carState"], sm["modelV2"]
     if camera is None or fusion is None:
-      camera, fusion = Stack(cp, cs), Stack(cp, cs)
+      camera, fusion = Stack(cp, cs), Stack(cp, cs, LATERAL_ACCEL.get(bend_mode))
     a_camera, stop_camera = camera.update(sm, [])
     a_fusion, stop_fusion = fusion.update(sm, list(radar.points), radar.factoryAcc)
     target = fusion.radard.selected
@@ -175,7 +176,7 @@ def run(args):
   rows = [r for r in rows if f"{r['route'][5:8]}-{int(r['segment']):03d}" not in done]
   start = time.monotonic()
   with multiprocessing.get_context("fork").Pool(args.jobs) as pool:
-    results = list(pool.imap_unordered(run_segment, [(r, args.out) for r in rows], chunksize=1))
+    results = list(pool.imap_unordered(run_segment, [(r, args.out, args.bend_mode) for r in rows], chunksize=1))
   n = sum(r[1] for r in results)
   print(f"{len(results)} segments, {n * DT_MDL / 60:.0f} min, in {time.monotonic() - start:.0f} s")
   if n:
@@ -340,6 +341,7 @@ if __name__ == "__main__":
   p.add_argument("segments")
   p.add_argument("out")
   p.add_argument("--only", help="routes (129) or segments (126/20), separated by commas")
+  p.add_argument("--bend-mode", type=int, default=0, choices=(0, *LATERAL_ACCEL), help="also slow down for bends, 1 Normal, 2 Aggressive")
   p.add_argument("--jobs", type=int, default=max(multiprocessing.cpu_count() - 1, 1))
   p.set_defaults(func=run)
   p = commands.add_parser("report")

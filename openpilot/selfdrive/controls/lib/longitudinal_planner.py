@@ -8,6 +8,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
+from openpilot.selfdrive.controls.lib.bend_speed import BendSpeed, path_curvature
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.factory_acc import FactoryBrake
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
@@ -34,7 +35,7 @@ def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_
 
 
 class LongitudinalPlanner:
-  def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL):
+  def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, bend_lateral_accel=None):
     self.CP = CP
     self.mpc = LongitudinalMpc(dt=dt)
     self.fcw = False
@@ -42,6 +43,7 @@ class LongitudinalPlanner:
     self.accel_boost = AccelBoost()
     self.curve_speed = CurveSpeed(dt)
     self.factory_brake = FactoryBrake(dt) if uses_factory_radar(CP) else None
+    self.bend_speed = BendSpeed(bend_lateral_accel, dt) if bend_lateral_accel is not None else None
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.a_cruise = init_a
@@ -78,6 +80,8 @@ class LongitudinalPlanner:
       self.curve_speed.reset()
       if self.factory_brake is not None:
         self.factory_brake.reset()
+      if self.bend_speed is not None:
+        self.bend_speed.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -126,6 +130,11 @@ class LongitudinalPlanner:
       factory_accel = self.factory_brake.update(sm['customReserved1'], v_ego, sm['carState'].gasPressed, a_prev, personality)
       if factory_accel is not None:
         candidates.append((factory_accel, LongitudinalPlanSource.lead1, False))
+
+    if self.bend_speed is not None:
+      bend_accel = self.bend_speed.update(*path_curvature(sm['modelV2']), v_ego, sm['carState'].gasPressed, a_prev)
+      if bend_accel is not None:
+        candidates.append((bend_accel, LongitudinalPlanSource.e2e, False))
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)

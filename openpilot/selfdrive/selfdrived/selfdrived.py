@@ -15,6 +15,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, Priority, Ratekeeper, DT_CTRL
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.gps import get_gps_location_service
+from openpilot.a1m.bend_alert import BendAlert
 from openpilot.a1m.disengagement_alerts import DisengagementAlerts
 from openpilot.a1m.integration.processes import missing_processes
 from openpilot.a1m.jetlink_events import JetlinkEvents
@@ -67,6 +68,7 @@ class SelfdriveD:
     self.car_events = CarEvents(self.CP)
     self.disengagement_alerts = DisengagementAlerts()
     self.approach_alert = ApproachAlert(self.CP, self.params)
+    self.bend_alert = BendAlert(self.CP, self.params)
 
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
@@ -564,6 +566,7 @@ class SelfdriveD:
     ss.alertSound = self.AM.current_alert.audible_alert
     ss.alertHudVisual = self.AM.current_alert.visual_alert
     self.approach_alert.apply(ss, CS)
+    self.bend_alert.apply(ss, CS, self.sm)
 
     self.pm.send('selfdriveState', ss_msg)
 

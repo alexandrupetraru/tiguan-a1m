@@ -6,6 +6,7 @@ from openpilot.a1m.integration.navigation import clear_destination, destination_
 from openpilot.a1m.integration.settings import navigation_capable, set_link, set_lead_status_mode
 from openpilot.a1m.radar_assist import read_mode
 from openpilot.common.params import Params
+from openpilot.selfdrive.controls.lib.bend_speed import PARAM as BEND_PARAM
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
@@ -42,7 +43,17 @@ class A1mLayout(Widget):
       lambda: tr("Tiguan gateway. AutoSpeed also brakes for the vehicle that the car's radar follows. The radar can only add braking. " +
                  "AutoSpeed cannot be used while the radar is blocked or faulty. Takes effect at next start."),
       initial_state=p.get_bool("A1mRadarFusion"), callback=lambda value: self.write("A1mRadarFusion", value), enabled=ui_state.is_offroad)
-    for item in (self.link, self.vehicle, self.harness, self.lead_status):
+    self.bend_mode = multiple_button_item(
+      lambda: tr("Slow down for bends"),
+      lambda: tr("Hard bends can make the car's steering fail. It happened at 2.6 m/s² of cornering. AutoSpeed slows down before bends to stay below that, " +
+                 "and the dashboard warns you if a bend still needs 2.5 or more.") + "<br><br>" +
+              tr("Off: no slowdown and no warning. Highest risk in hard bends.") + "<br>" +
+              tr("Normal (1.9): often 8 km/h slower in hard bends. Lowest risk, with some margin left.") + "<br>" +
+              tr("Aggressive (2.0): slightly faster in bends. Almost no margin, so a bend that tightens can go over the limit.") + "<br><br>" +
+              tr("None of them rules out a steering failure. Keep your hands on the wheel. Takes effect at next start."),
+      [lambda: tr("Off"), lambda: tr("Normal"), lambda: tr("Aggressive")], p.get(BEND_PARAM) or 0, 280,
+      callback=lambda i: self.write(BEND_PARAM, i))
+    for item in (self.link, self.vehicle, self.harness, self.lead_status, self.bend_mode):
       item.action_item.set_enabled(ui_state.is_offroad)
     self.charge = toggle_item(lambda: tr("Charge phone"), initial_state=p.get_bool("JetlinkChargePhone"),
                               callback=lambda value: self.write("JetlinkChargePhone", value),
@@ -59,7 +70,7 @@ class A1mLayout(Widget):
     self.clear_destination = button_item(lambda: tr("Clear destination"), lambda: tr("CLEAR"), None,
                                          callback=self._clear_destination,
                                          enabled=lambda: ui_state.is_offroad() and ui_state.params.get("NavDestination") is not None)
-    self._scroller = Scroller([self.vehicle, self.harness, self.radar_fusion, self.lead_status,
+    self._scroller = Scroller([self.vehicle, self.harness, self.radar_fusion, self.lead_status, self.bend_mode,
                                text_item(lambda: tr("Control mode"), lambda: self._mode_text()),
                                self.link,
                                text_item(lambda: tr("Link status"), lambda: self.status), self.charge, self.nav,
@@ -87,6 +98,7 @@ class A1mLayout(Widget):
       self.vehicle.action_item.set_selected_button(ui_state.params.get("A1mVehicle") or 0)
       self.harness.action_item.set_selected_button(ui_state.params.get("A1mHarness") or 0)
       self.lead_status.action_item.set_selected_button(int(read_mode(ui_state.params)))
+      self.bend_mode.action_item.set_selected_button(ui_state.params.get(BEND_PARAM) or 0)
       info = link.status() if mode != 'off' else None
       if mode == 'off':
         self.status = tr("Off")

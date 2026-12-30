@@ -445,7 +445,7 @@ class TestPlannerIntegration(unittest.TestCase):
     planner.accel_boost = SimpleNamespace(update=lambda sm, e2e, curve: float(e2e))
     planner.curve_speed = SimpleNamespace(update=lambda model, roll: 0.0, reset=lambda: None)
     planner.v_desired_filter = _Filter()
-    planner.factory_brake = None
+    planner.factory_brake = planner.bend_speed = None
     planner.a_cruise = 0.0
     planner.output_a_target = 0.0
     planner.output_should_stop = False

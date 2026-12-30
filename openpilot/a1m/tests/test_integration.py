@@ -187,6 +187,37 @@ class TestA1M(unittest.TestCase):
       item["callback"](True)
       p.put.assert_not_called()
 
+  def test_bend_setting(self):
+    from openpilot.a1m.ui import settings
+    self.assertIn('{"A1mBendMode", {PERSISTENT, INT, "1"}}', (ROOT / "openpilot/common/params_keys.h").read_text())
+    p = Mock()
+    p.get.side_effect = lambda key: {"A1mBendMode": 1}.get(key, 0)
+    p.get_bool.side_effect = lambda key: key == "IsOffroad"
+    built = {}
+
+    def buttons(title, description, names, selected, *args, **kwargs):
+      item = Mock()
+      built[title() if callable(title) else title] = (item, description, names, selected, kwargs["callback"])
+      return item
+
+    widgets = {name: Mock() for name in ("toggle_item", "button_item", "text_item", "Scroller")}
+    with patch.multiple(settings, tr=lambda text: text, multiple_button_item=buttons, **widgets), patch.object(settings.ui_state, "params", p), \
+         patch.object(settings.ui_state, "is_offroad", return_value=True) as offroad:
+      layout = settings.A1mLayout()
+      item, description, names, selected, callback = built["Slow down for bends"]
+      self.assertIs(layout.bend_mode, item)
+      self.assertIn(item, widgets["Scroller"].call_args.args[0])
+      item.action_item.set_enabled.assert_called_once_with(settings.ui_state.is_offroad)
+      self.assertEqual(([name() for name in names], selected), (["Off", "Normal", "Aggressive"], 1))
+      for text in ("Normal (1.9)", "Aggressive (2.0)", "Off: no slowdown and no warning", "None of them rules out"):
+        self.assertIn(text, description())
+      callback(2)
+      p.put.assert_called_once_with("A1mBendMode", 2, block=True)
+      p.reset_mock()
+      offroad.return_value = False
+      callback(0)
+      p.put.assert_not_called()
+
   def test_destination_description(self):
     from openpilot.a1m.ui import settings
     p = Mock()
