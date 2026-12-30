@@ -23,6 +23,14 @@
 
 ExitHandler do_exit;
 
+// The panda forgets this when it restarts. Our messages then leave as classic CAN with at most 8 bytes, which the
+// car rejects, while the messages it forwards stay CAN FD.
+void configure_can(Panda *panda) {
+  for (int i = 0; i < PANDA_CAN_CNT; i++) {
+    panda->set_can_fd_auto(i, true);
+  }
+}
+
 Panda *connect(std::string serial) {
   std::unique_ptr<Panda> panda;
   try {
@@ -36,9 +44,7 @@ Panda *connect(std::string serial) {
     panda->set_loopback(true);
   }
 
-  for (int i = 0; i < PANDA_CAN_CNT; i++) {
-    panda->set_can_fd_auto(i, true);
-  }
+  configure_can(panda.get());
 
   if (!panda->up_to_date() && !getenv("BOARDD_SKIP_FW_CHECK")) {
     throw std::runtime_error("Panda firmware out of date. Run pandad.py to update.");
@@ -179,8 +185,20 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
 
   bool ignition_local = (health.flags_pkt & (HEALTH_FLAG_IGNITION_LINE | HEALTH_FLAG_IGNITION_CAN)) != 0U;
 
+  // A panda that lost power restarts silent and without the settings from connect()
+  static uint32_t last_uptime = 0;
+  const bool restarted = health.uptime_pkt < last_uptime;
+  const bool silent = health.safety_mode_pkt == (uint8_t)(cereal::CarParams::SafetyModel::SILENT);
+  if (restarted) {
+    LOGE("panda restarted after %u s, check its power supply", last_uptime);
+  }
+  if (restarted || silent) {
+    configure_can(panda);
+  }
+  last_uptime = health.uptime_pkt;
+
   // Make sure CAN buses are live: safety_setter_thread does not work if Panda CAN are silent and there is only one other CAN node
-  if (health.safety_mode_pkt == (uint8_t)(cereal::CarParams::SafetyModel::SILENT)) {
+  if (silent) {
     panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
   }
 

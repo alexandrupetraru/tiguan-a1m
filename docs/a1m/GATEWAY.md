@@ -35,6 +35,29 @@ The proposed [selection rule](../../tools/a1m/gateway/gateway_slot.h) considers 
 
 Only logical bus 2 exchanges one of 46 RX slots for a dedicated TX buffer. The regular FIFO still has one slot as described in [ST ES0491 section 2.22.2](https://www.st.com/resource/en/errata_sheet/es0491-stm32h72xx73xx-device-errata-stmicroelectronics.pdf#page=34). The mixed-buffer model follows the [Bosch M_CAN manual, section 3.5.5](https://www.bosch-semiconductors.com/media/ip_modules/pdf_2/m_can/mcan_users_manual_v331.pdf#page=86). Check the actual Konik chip, silicon revision, transceivers and box before extrapolating.
 
+## When the panda loses power
+
+On 30 December 2026 the panda lost power twice in the first minute after the A1M had started. The A1M itself kept
+running and the panda was back within a second (reset code `0x00fa0000`, power-on; the LTE modem disappeared in the
+same instant). After that the car rejected every ACC message, in all five starts of the day: no vehicle ahead in the
+cluster, start-stop and Front Assist unavailable, ACC faulted until the ignition was switched off.
+
+A restarted panda has forgotten `set_can_fd_auto()`, which pandad called only when it connected. It then sends our
+32 byte ACC_18 as a classic CAN frame with 8 bytes, and reports no error. Messages that it forwards are not affected.
+
+| | 56 older starts, 41 with a takeover | 30 December |
+| --- | --- | --- |
+| Panda started again after pandad had connected | 0 | 5 of 5 |
+| Radar answers our identification request (0x757) | 56 | 0 of 5 |
+| Gateway marks ACC_18 as bad (0x3DC bit 59) right after the takeover | 0 | 5 of 5 |
+| Brake system rejects ACC (0x139 bit 38) 0.15 s after the takeover | 0 | 5 of 5 |
+
+pandad now restores the setting as soon as it sees a restarted panda, and marks messages of more than 8 bytes as CAN FD
+itself. The car can remember the fault: on that day the radar only started healthy again after 12 minutes of driving.
+
+`panda restarted after ... s` in the log, or `pandaStates.uptime` that falls or is shorter than pandad has been running,
+means that the A1M's power supply has to be checked: the plugs, the fuse and the joints of the harness.
+
 ## What remains unverified
 
 In six legacy gateway recordings the matched startup windows had 0 shortfalls in 678 valid direct samples and 14 in 682 bridged samples. All 26 candidate status windows had continuous sampled traffic without new reported errors on the two data legs. Under the assumed busy queue, the candidate issued a separate request in 18 scenarios and waited behind higher-priority traffic in eight. These are descriptive counts from correlated observations. They provide no estimate of prevented warnings or an ECU threshold.
