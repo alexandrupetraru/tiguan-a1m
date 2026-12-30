@@ -28,7 +28,6 @@ RADAR_TO_CAMERA = 1.52  # RADAR is ~ 1.5m ahead from center of mesh frame
 
 # target selected by the car's own ACC
 SELECTED_MAX_OFFSET = 1.2        # m from the planned path, closer than this is in our way
-SELECTED_COMFORT_BRAKE = 2.5     # m/s^2, to compare leads as the MPC does
 SELECTED_LAUNCH_SPEED = 1.0      # m/s
 SELECTED_LAUNCH_AGREEMENT = 2.0  # m
 FACTORY_BRAKING = -0.8           # m/s^2, when the car's own ACC asks for this, a vague camera lead is enough to confirm it
@@ -139,8 +138,10 @@ class SelectedTrack(Track):
 
     # The camera confirms that something is there. Its speed can be far off, so that is not compared.
     for lead, prob in zip(model.leadsV3, lead_probs, strict=False):
+      if prob <= .5 or not len(lead.x):
+        continue
       vision_dist = lead.x[0] - RADAR_TO_CAMERA
-      if prob > .5 and dist_sane(self.dRel, vision_dist):
+      if dist_sane(self.dRel, vision_dist):
         # The camera sees sooner that a stopped vehicle starts to move
         if v_ego < SELECTED_LAUNCH_SPEED and prob > .9 and abs(self.dRel - vision_dist) < SELECTED_LAUNCH_AGREEMENT:
           return SelectedState.REJECTED
@@ -155,6 +156,14 @@ class SelectedTrack(Track):
 
 def uses_factory_radar(CP) -> bool:
   return CP.carFingerprint == VOLKSWAGEN.VOLKSWAGEN_TIGUAN_MK3 and not CP.radarUnavailable
+
+
+def selected_lead(fusion: capnp._DynamicStructReader) -> capnp._DynamicStructBuilder | None:
+  """The selected target as a lead for the planner, from the message of radard."""
+  if not fusion.applied:
+    return None
+  return log.RadarState.LeadData.new_message(present=True, dRel=fusion.radarDRel, vLead=fusion.radarVLead, aLeadK=fusion.radarALead,
+                                             aLeadTau=fusion.radarALeadTau)
 
 
 def laplacian_pdf(x: float, mu: float, b: float):
@@ -231,11 +240,6 @@ def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capn
   return lead_dict
 
 
-def stopping_point(lead: dict[str, Any]) -> float:
-  # where the lead would stop, this is how the MPC ranks leads
-  return lead['dRel'] + max(lead['vLead'], 0.) ** 2 / (2 * SELECTED_COMFORT_BRAKE)
-
-
 class RadarD:
   def __init__(self, delay: float = 0.0):
     self.tracks: dict[int, Track] = {}
@@ -283,7 +287,9 @@ class RadarD:
         self.tracks[ids] = Track(ids, v_lead, self.kalman_params)
       self.tracks[ids].update(rpt[0], rpt[1], rpt[2], v_lead)
 
-    selected = next((pt for pt in rr.points if pt.selected), None)
+    # Without news from the car neither an old target nor an old request may stay active
+    alive = sm.alive['radarTracks']
+    selected = next((pt for pt in rr.points if pt.selected), None) if alive else None
     self.selected_state, self.selected_applied = SelectedState.NONE, False
     self.factory_acc, self.factory_confirmed = rr.factoryAcc, False
     if selected is None:
@@ -318,19 +324,18 @@ class RadarD:
       lead_two = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, self.lead_prob_filters[1].x, low_speed_override=False)
       self.radar_state.leadTwo = lead_two
 
-      # The selected target can only take the place of a less urgent second lead. leadOne stays as it is, and the
-      # planner follows the most urgent of all, so this can add braking and never acceleration.
+      # The planner follows the selected target next to both camera leads, so it can add braking and never take any away
       if self.selected is not None and selected is not None and self.ready:
         self.selected_state = self.selected.get_state(self.v_ego, selected.corroborated, sm['modelV2'], [f.x for f in self.lead_prob_filters])
-        if self.selected_state != SelectedState.REJECTED:
+        self.selected_applied = self.selected_state != SelectedState.REJECTED
+        # The displays only know two leads
+        if self.selected_applied and not lead_two['present']:
           lead = self.selected.get_RadarState()
           if not selected.corroborated:
             lead['yRel'] = self.selected.path_y
-          if not lead_two['present'] or stopping_point(lead) < stopping_point(lead_two):
-            self.radar_state.leadTwo = lead
-            self.selected_applied = True
+          self.radar_state.leadTwo = lead
 
-      self.factory_confirmed = self.ready and rr.factoryAcc.active and self.confirm_factory(rr.factoryAcc, sm['modelV2'])
+      self.factory_confirmed = alive and self.ready and rr.factoryAcc.active and self.confirm_factory(rr.factoryAcc, sm['modelV2'])
 
   def confirm_factory(self, acc, model: capnp._DynamicStructReader) -> bool:
     """The car's own ACC is quick but also brakes for vehicles beside our path, so something else has to see the vehicle."""
@@ -339,7 +344,7 @@ class RadarD:
     if self.selected_state not in (SelectedState.NONE, SelectedState.REJECTED):
       return True
     min_prob = FACTORY_LEAD_PROB if acc.accel <= FACTORY_BRAKING else .5
-    return any(f.x > min_prob and dist_sane(acc.distance, lead.x[0] - RADAR_TO_CAMERA)
+    return any(f.x > min_prob and len(lead.x) and dist_sane(acc.distance, lead.x[0] - RADAR_TO_CAMERA)
                for lead, f in zip(model.leadsV3, self.lead_prob_filters, strict=False))
 
   def factory_limit(self) -> float:
@@ -373,6 +378,7 @@ class RadarD:
       out.radarTrackId = self.selected.identifier
       out.radarAge = self.selected.cnt * DT_MDL
       out.radarDRel, out.radarVRel = self.selected.dRel, self.selected.vRel
+      out.radarVLead, out.radarALead, out.radarALeadTau = self.selected.vLead, self.selected.aLeadK, self.selected.aLeadTau.x
     if self.factory_acc is not None and self.factory_acc.active:
       out.factoryConfirmed, out.factoryLimit = self.factory_confirmed, self.factory_limit()
       out.factoryAccel, out.factoryDistance, out.factoryGap = self.factory_acc.accel, self.factory_acc.distance, self.factory_acc.gap

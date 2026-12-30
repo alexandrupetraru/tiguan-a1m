@@ -252,7 +252,7 @@ def report(args):
   jerk = {k: np.concatenate(v) for k, v in jerk.items()}
   good = [e for _, e in all_events if not (np.isnan(e["earlier"]) and np.isnan(e["car"]))]
   earlier = np.array([e["earlier"] for _, e in all_events if not np.isnan(e["earlier"])])
-  print(f"{total * DT_MDL / 60:.0f} min, radar target used as second lead {100 * applied / total:.1f} %, radar errors {errors}")
+  print(f"{total * DT_MDL / 60:.0f} min, radar target followed {100 * applied / total:.1f} %, radar errors {errors}")
   print(f"states {dict(sorted(state.items()))}")
   print(f"brakes more than 0.3 less than today: {100 * less / moving:.3f} % of moving time")
   if delay:

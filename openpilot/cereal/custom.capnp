@@ -29,10 +29,10 @@ struct CustomReserved0 @0x81c2f05a394cf4af {
 
 struct CustomReserved1 @0xaedffd8f31e7b55d {
   # Tiguan radar fusion. Published by radard, so that every drive can be audited.
-  schemaVersion @0 :UInt16 = 3;
+  schemaVersion @0 :UInt16 = 4;
   mode @1 :UInt8;        # 1 while the fusion is on
   state @2 :UInt8;       # 0 no radar target, 1 rejected (camera only), 2 matched by the camera, 3 low speed, 4 radar only
-  applied @3 :Bool;      # true when the radar target replaced radarState.leadTwo. leadOne is never replaced
+  applied @3 :Bool;      # true when the planner follows the radar target, next to both camera leads
   radarPresent @4 :Bool;
   radarTrackId @5 :Int32 = -1;
   radarAge @6 :Float32;
@@ -52,6 +52,11 @@ struct CustomReserved1 @0xaedffd8f31e7b55d {
   factoryDistance @18 :Float32;
   factoryGap @19 :Float32;
   factoryLimit @20 :Float32;   # m/s^2, the hardest braking that the vehicle can explain
+
+  # With radarDRel, the lead that the planner follows when applied
+  radarVLead @21 :Float32;
+  radarALead @22 :Float32;
+  radarALeadTau @23 :Float32;
 }
 
 struct CustomReserved2 @0xf35cc4560bbf6ec2 {

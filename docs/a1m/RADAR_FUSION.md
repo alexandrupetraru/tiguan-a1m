@@ -7,16 +7,21 @@ the setting off the car behaves exactly as with the camera alone.
 ```
 VW radar (ACC_19, ACC_18, object lists on bus 2)
   -> tiguan_radar.py in opendbc: one tracked target, or a radar error
-  -> radarTracks -> radard: leadOne = camera lead, unchanged
-                            leadTwo = radar target, if it is accepted and more urgent than the camera's second lead
+  -> radarTracks -> radard: is the target trusted? leadOne and leadTwo stay the camera's
+  -> customReserved1 -> planner: a third lead for the MPC, next to both camera leads
 VW's own ACC request (ACC_18, ACC_19)
   -> tiguan_radar.py -> radard: does the camera or the object list support the vehicle?
   -> factory_acc.py in the planner: converted to openpilot's distance, one more candidate that can only brake
-MPC, car controller and safety code: unchanged
+MPC solver, car controller and safety code: unchanged
 ```
 
-The planner follows the most cautious of both leads, VW's request, the model and the set speed. The radar can therefore
-add braking and never acceleration. Traffic lights, launches and collision warnings only depend on the camera.
+The planner follows the most cautious of the three leads, VW's request, the model and the set speed. The radar can
+therefore add braking and never take any away. Traffic lights only depend on the camera. If the camera has no second
+lead, the radar target is also shown in its place (`leadTwo`), so that the A1M and the cluster show the vehicle.
+
+openpilot's collision warning still looks at the camera's first lead only. It compares that lead with the planned path,
+so it can come up to 0.4 s later, or not at all, when the radar already makes the plan brake harder. VW's own Front
+Assist is not affected.
 
 ## Radar target
 
@@ -34,7 +39,7 @@ lists only remove that confirmation.
 | --- | --- | --- |
 | The camera sees a lead at the same distance (25 % or 5 m), whatever its speed | 2 | Brake for it |
 | The camera sees nothing, the object lists have a moving vehicle there within 1.2 m of our path | 4 | Brake for it |
-| Below 4 m/s, 0.75 to 25 m ahead | 3 | Brake for it, the stock low speed rule |
+| Below 4 m/s, 0.75 to 25 m ahead | 3 | Brake for it, the stock low speed rule. It can also hold the car at a standstill |
 | Standing still behind a vehicle that the camera sees well | 1 | Camera only, it notices sooner that the vehicle moves |
 | Lane change | 1 | Camera only |
 | Stopped object that the camera does not see | 1 | No braking, optional prompt ([lead status](../../openpilot/a1m/radar_assist/README.md)) |
@@ -92,7 +97,7 @@ hindsight. Missing braking is the average shortfall over the following 1.5 s.
 | --- | --- | --- | --- |
 | Camera only | 62 % | 0.61 m/s² | 0.91 m/s² |
 | Radar target only | 79 % | 0.57 m/s² | 0.78 m/s² |
-| Radar target and VW's request | 84 % | 0.48 m/s² | 0.45 m/s² |
+| Radar target and VW's request | 88 % | 0.48 m/s² | 0.45 m/s² |
 | VW's ACC, converted to openpilot's distance | 56 % | 0.70 m/s² | 0.37 m/s² |
 | VW's ACC with its own setting, mostly level 4 or 5 | 92 % | 0.29 m/s² | 0.34 m/s² |
 

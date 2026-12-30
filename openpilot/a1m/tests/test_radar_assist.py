@@ -110,6 +110,7 @@ class RadarIntegrationSM:
     self.services = ["modelV2", "carState", "radarTracks", "customReserved0"]
     self.data = {"modelV2": model, "carState": car, "customReserved0": ev}
     self.seen = dict.fromkeys(self.services, True)
+    self.alive = {"radarTracks": True}
     self.valid = dict.fromkeys(self.services, True)
     self.recv_frame = {"carState": 1}
     self.logMonoTime = {"modelV2": now, "carState": now, "customReserved0": now}

@@ -12,7 +12,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.factory_acc import APPLY_JERK, GAP_GAIN, RELEASE_JERK, FactoryBrake, convert
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE, get_T_FOLLOW
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
-from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA, RadarD, SelectedState
+from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA, RadarD, SelectedState, selected_lead
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.selfdrived.events import ET, Events
 from openpilot.selfdrive.selfdrived.state import StateMachine
@@ -24,9 +24,11 @@ STANDARD = log.LongitudinalPersonality.standard
 
 
 class SM(dict):
+  """camera and second are the leads of the model: distance, speed, probability and optionally a constant acceleration."""
   def __init__(self, v_ego, camera=NO_LEAD, second=NO_LEAD, lane_change="off", curve=0.):
     super().__init__()
     self.seen = {"modelV2": True}
+    self.alive = {"radarTracks": True}
     self.recv_frame = {"carState": 0}
     self.logMonoTime = {"modelV2": 1, "carState": 1}
     model = messaging.new_message("modelV2").modelV2
@@ -37,13 +39,14 @@ class SM(dict):
     model.acceleration.x = [0.] * len(t)
     model.meta.laneChangeState = lane_change
     leads = model.init("leadsV3", 3)
-    for lead, (distance, speed, prob) in zip(leads, (camera, second, NO_LEAD), strict=True):
-      times = np.array(ModelConstants.LEAD_T_IDXS)
-      lead.x = (distance + RADAR_TO_CAMERA + speed * times).tolist()
-      lead.y, lead.v, lead.a = [0.] * len(times), [float(speed)] * len(times), [0.] * len(times)
+    for lead, (distance, speed, prob, *accel) in zip(leads, (camera, second, NO_LEAD), strict=True):
+      times, a = np.array(ModelConstants.LEAD_T_IDXS), accel[0] if accel else 0.
+      moving = np.minimum(times, -speed / a) if a < 0. else times
+      lead.x = (distance + RADAR_TO_CAMERA + speed * moving + a * moving ** 2 / 2.).tolist()
+      lead.y, lead.v, lead.a = [0.] * len(times), (speed + a * moving).tolist(), np.where(moving == times, a, 0.).tolist()
       lead.t = times.tolist()
       lead.xStd = lead.yStd = lead.vStd = lead.aStd = [1.] * len(times)
-      lead.prob = prob
+      lead.prob = float(prob)
     self["modelV2"] = model.as_reader()
     cs = messaging.new_message("carState").carState
     cs.vEgo, cs.vCruise = v_ego, 145.
@@ -86,15 +89,24 @@ class TestSelectedTarget(unittest.TestCase):
     rr = radar(*args, v_ego=sm["carState"].vEgo, **kwargs)
     rd, camera = settle(sm, rr), settle(sm, radar())
     self.assertEqual((rd.selected_state, rd.selected_applied), (state, applied))
-    # Whatever happens, the first lead is the camera's. Collision warnings and launches keep their input
+    # Whatever happens, the camera's leads stay. The second place is only used for the displays, when it is free
     self.assertEqual(rd.radar_state.leadOne.to_dict(), camera.radar_state.leadOne.to_dict())
-    lead = rd.radar_state.leadTwo
-    if applied:
-      self.assertTrue(lead.present and lead.radar)
-      self.assertEqual(lead.modelProb, 0.)  # only the camera may raise a collision warning
-      self.assertAlmostEqual(lead.dRel, args[0], places=3)
+    shown = rd.radar_state.leadTwo
+    if applied and not camera.radar_state.leadTwo.present:
+      self.assertTrue(shown.present and shown.radar)
+      self.assertEqual(shown.modelProb, 0.)
+      self.assertAlmostEqual(shown.dRel, args[0], places=3)
     else:
-      self.assertEqual(lead.to_dict(), camera.radar_state.leadTwo.to_dict())
+      self.assertEqual(shown.to_dict(), camera.radar_state.leadTwo.to_dict())
+    lead = selected_lead(rd.selected_message().customReserved1)
+    self.assertEqual(lead is not None, applied)
+    if lead is not None:
+      self.assertTrue(lead.present)
+      self.assertEqual(lead.modelProb, 0.)
+      self.assertAlmostEqual(lead.dRel, args[0], places=3)
+      self.assertAlmostEqual(lead.vLead, rd.selected.vLead, places=3)
+      self.assertAlmostEqual(lead.aLeadK, rd.selected.aLeadK, places=3)
+      self.assertAlmostEqual(lead.aLeadTau, rd.selected.aLeadTau.x, places=3)
     return rd
 
   def test_no_target(self):
@@ -113,8 +125,29 @@ class TestSelectedTarget(unittest.TestCase):
     self.check(SelectedState.REJECTED, False, SM(17., (40., 14., .9)), 78., 0.)
     self.check(SelectedState.REJECTED, False, SM(17., (80., 14., .4)), 78., 0.)
 
-  def test_less_urgent_target_changes_nothing(self):
-    self.check(SelectedState.MATCHED, False, SM(20., (40., 10., .9), (40., 10., .9)), 42., 15.)
+  def test_the_second_camera_lead_stays(self):
+    # another vehicle, or the same one of which the camera already knows that it brakes
+    self.check(SelectedState.MATCHED, True, SM(20., (60., 20., .9), (25., 20., .9, -4.)), 58., 15.)
+    self.check(SelectedState.MATCHED, True, SM(20., (100., 20., .1), (25., 20., .9, -4.)), 25., 20.)
+
+  def test_nothing_old_when_the_car_state_stops_coming(self):
+    sm, rr = SM(20., (60., 15., .9)), with_request(radar(60., 15.), -1., 60.)
+    rd = settle(sm, rr)
+    self.assertTrue(rd.selected_applied and rd.factory_confirmed)
+    sm.alive["radarTracks"] = False
+    rd.update(sm, rr)
+    self.assertEqual((rd.selected, rd.selected_state, rd.selected_applied, rd.factory_confirmed), (None, SelectedState.NONE, False, False))
+    self.assertIsNone(selected_lead(rd.selected_message().customReserved1))
+
+  def test_model_leads_without_points(self):
+    # Fine for the camera leads as long as they are unlikely, so it has to be here as well
+    sm = SM(20.)
+    model = sm["modelV2"].as_builder()
+    for lead in model.leadsV3:
+      lead.x = []
+    sm["modelV2"] = model.as_reader()
+    rd = settle(sm, with_request(radar(60., 15.), -1., 60.))
+    self.assertEqual((rd.selected_state, rd.factory_confirmed), (SelectedState.REJECTED, False))
 
   def test_moving_vehicle_the_camera_misses_needs_the_object_lists(self):
     self.check(SelectedState.RADAR_ONLY, True, SM(25.), 60., 15., y=.3)
@@ -193,7 +226,7 @@ class TestSelectedTarget(unittest.TestCase):
     sent = {}
     rd.publish_selected(SimpleNamespace(send=lambda name, msg: sent.update({name: msg})))
     out = messaging.log_from_bytes(sent["customReserved1"].to_bytes()).customReserved1
-    self.assertEqual((out.schemaVersion, out.mode, out.state, out.applied, out.radarPresent, out.radarTrackId), (3, 1, SelectedState.MATCHED, True, True, 3))
+    self.assertEqual((out.schemaVersion, out.mode, out.state, out.applied, out.radarPresent, out.radarTrackId), (4, 1, SelectedState.MATCHED, True, True, 3))
     self.assertFalse(out.factoryConfirmed)
     self.assertAlmostEqual(out.radarDRel, 78., places=3)
     self.assertAlmostEqual(out.radarVRel, -17., places=3)
@@ -286,6 +319,25 @@ class TestPlan(unittest.TestCase):
         sm = SM(v_ego, (distance, speed, .95), (distance, speed, .95))
         camera = self.plan(sm, radar())
         fusion = self.plan(sm, radar(distance * ratio, radar_speed, v_ego))
+        self.assertLessEqual(fusion.output_a_target, camera.output_a_target + .05)
+        self.assertTrue(fusion.output_should_stop or not camera.output_should_stop)
+
+  def test_never_less_braking_than_the_camera_alone(self):
+    # The camera's second lead brakes, and the radar has another vehicle or the same one without that knowledge
+    sm = SM(20., (100., 20., .1), (25., 20., .95, -4.))
+    camera, fusion = self.plan(sm, radar(), 14), self.plan(sm, radar(25., 20.), 14)
+    self.assertLess(camera.output_a_target, -2.5)
+    self.assertLessEqual(fusion.output_a_target, camera.output_a_target + .02)
+
+    rng = np.random.default_rng(1)
+    for i in range(250):
+      v_ego = rng.uniform(0., 38.)
+      leads = [(rng.uniform(3., 110.), rng.uniform(0., 38.), rng.choice([.1, .6, .97]), rng.uniform(-5., 2.)) for _ in range(2)]
+      near = leads[rng.integers(2)]
+      sm = SM(v_ego, *leads)
+      camera = self.plan(sm, radar(), 14)
+      fusion = self.plan(sm, radar(near[0] * rng.uniform(.8, 1.2), max(near[1] + rng.uniform(-8., 8.), 0.), v_ego), 14)
+      with self.subTest(i=i, v_ego=v_ego, leads=leads):
         self.assertLessEqual(fusion.output_a_target, camera.output_a_target + .05)
         self.assertTrue(fusion.output_should_stop or not camera.output_should_stop)
 
