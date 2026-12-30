@@ -35,28 +35,40 @@ The proposed [selection rule](../../tools/a1m/gateway/gateway_slot.h) considers 
 
 Only logical bus 2 exchanges one of 46 RX slots for a dedicated TX buffer. The regular FIFO still has one slot as described in [ST ES0491 section 2.22.2](https://www.st.com/resource/en/errata_sheet/es0491-stm32h72xx73xx-device-errata-stmicroelectronics.pdf#page=34). The mixed-buffer model follows the [Bosch M_CAN manual, section 3.5.5](https://www.bosch-semiconductors.com/media/ip_modules/pdf_2/m_can/mcan_users_manual_v331.pdf#page=86). Check the actual Konik chip, silicon revision, transceivers and box before extrapolating.
 
-## When the panda loses power
+## When the car does not hear us
 
-On 30 December 2026 the panda lost power twice in the first minute after the A1M had started. The A1M itself kept
-running and the panda was back within a second (reset code `0x00fa0000`, power-on; the LTE modem disappeared in the
-same instant). After that the car rejected every ACC message, in all five starts of the day: no vehicle ahead in the
-cluster, start-stop and Front Assist unavailable, ACC faulted until the ignition was switched off.
+On 30 December 2026 the car rejected every ACC message from openpilot, at all six recorded starts of one A1M session.
+Until the takeover its own ACC worked and showed the vehicle ahead. From then on the cluster showed none, start-stop and
+Front Assist were unavailable and ACC was faulted until the ignition was switched off.
 
-A restarted panda has forgotten `set_can_fd_auto()`, which pandad called only when it connected. It then sends our
-32 byte ACC_18 as a classic CAN frame with 8 bytes, and reports no error. Messages that it forwards are not affected.
-
-| | 54 older starts, 41 with a takeover | 30 December |
+| | 54 older starts, 41 with a takeover | 6 starts on 30 December |
 | --- | --- | --- |
-| Panda started again after pandad had connected | 0 | 5 of 5 |
-| Radar answers our identification request (0x757) | 54 | 0 of 5 |
-| Gateway marks ACC_18 as bad (0x3DC bit 59) right after the takeover | 0 | 5 of 5 |
-| Brake system rejects ACC (0x139 bit 38) 0.15 s after the takeover | 0 | 5 of 5 |
+| Radar answers "are you there" (0x757), seconds before the takeover | 54, within 21 ms | 0 |
+| Gateway marks ACC_18 as bad (0x3DC bit 59) right after the takeover | 0 | 6 |
+| Brake system rejects ACC (0x139 bit 38) 0.15 s after the takeover | 0 | 6 |
+| Panda has restarted since pandad connected | 0 | 6 |
 
-pandad now restores the setting as soon as it sees a restarted panda, and marks messages of more than 8 bytes as CAN FD
-itself. The car can remember the fault: on that day the radar only started healthy again after 12 minutes of driving.
+The messages had the same content, checksums, counters and rates as in the older drives. What fits all of this is the
+way they left the panda. `set_can_fd_auto()` makes the panda send in the format of the bus, and a panda that restarts forgets it. Our messages
+then leave as classic CAN with at most 8 bytes, without any error, while forwarded messages stay CAN FD.
+
+The panda lost power 32.9 s and 56.2 s after the A1M had started: reset code `0x00fa0000`, power-on. At 56.2 s the LTE
+modem and the cameras dropped out in the same instant, while the A1M kept running.
+
+Two things are not explained. The radar did not answer in the short drive 12a either, which ended with the first known
+restart. And pandad needed 9.3 s to start instead of 0.4 to 1.4 s, as if the panda had not answered and had been flashed
+again. The A1M's own log of those seconds has not been read. All six starts were in the first A1M session that was driven
+with a new version, so the logs alone cannot rule that version out.
+
+Three safeguards, independent of the reason:
+
+1. openpilot asks the radar "are you there" at every start and takes over only after an answer. If there is none within
+   2 s, it stays passive, shows "openpilot Off: Car Not Responding" and leaves the car to its own ACC.
+2. pandad restores the panda's settings as soon as it sees a restarted or silent panda.
+3. pandad marks messages of more than 8 bytes as CAN FD itself.
 
 `panda restarted after ... s` in the log, or `pandaStates.uptime` that falls or is shorter than pandad has been running,
-means that the A1M's power supply has to be checked: the plugs, the fuse and the joints of the harness.
+means that the panda lost power: check the plugs, the fuse and the joints of the harness.
 
 ## What remains unverified
 

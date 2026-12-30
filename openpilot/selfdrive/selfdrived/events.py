@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
+from opendbc.car.volkswagen.values import VolkswagenFlags
 import openpilot.cereal.messaging as messaging
 from openpilot.a1m.integration.processes import missing_processes
 from openpilot.common.constants import CV
@@ -251,6 +252,17 @@ def startup_master_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubM
 
   return StartupAlert("WARNING: This branch is not tested", branch, alert_status=AlertStatus.userPrompt)
 
+
+def car_not_answering(CP: car.CarParams) -> bool:
+  return CP.brand == "volkswagen" and bool(CP.flags & VolkswagenFlags.NO_ANSWER)
+
+
+def dashcam_mode_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  if car_not_answering(CP):
+    return NormalPermanentAlert("openpilot Off: Car Not Responding", "Car's own ACC works. Restart the car to retry.", priority=Priority.LOWEST)
+  return NormalPermanentAlert("Dashcam Mode", priority=Priority.LOWEST)
+
+
 def below_engage_speed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   return NoEntryAlert(f"Drive above {get_display_speed(CP.minEnableSpeed, metric)} to engage")
 
@@ -481,8 +493,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventName.dashcamMode: {
-    ET.PERMANENT: NormalPermanentAlert("Dashcam Mode",
-                                       priority=Priority.LOWEST),
+    ET.PERMANENT: dashcam_mode_alert,
   },
 
   EventName.invalidLkasSetting: {

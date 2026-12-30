@@ -3,6 +3,9 @@
 This exercises the full Params -> get_car() -> CarInterface -> CarController
 integration, including the generated carParams, carState, radarTracks and
 sendcan messages. It is host-only and never opens a device socket.
+
+The car's answer at the start is simulated. With --silent-car it never answers,
+and card has to stay passive and send nothing.
 """
 from __future__ import annotations
 
@@ -12,12 +15,13 @@ import logging
 import os
 import re
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
 from opendbc.can import CANParser
 from opendbc.car.carlog import carlog
-from opendbc.car.volkswagen.values import CAR, Bus, DBC
+from opendbc.car.volkswagen.values import CAR, Bus, DBC, VolkswagenFlags
 from openpilot.tools.lib.logreader import LogReader
 
 carlog.setLevel(logging.ERROR)
@@ -26,10 +30,37 @@ ALLOWED_LONG = {(addr, 0) for addr in (0x303, 0x397, 0x300, 0x14D, 0x26B)}
 REQUIRED_LONG = {(addr, 0) for addr in (0x303, 0x397, 0x300, 0x14D)}
 ALLOWED_STOCK = {(0x303, 0), (0x397, 0), (0x12B, 2)}
 REQUIRED_STOCK = {(0x303, 0), (0x397, 0)}
+RADAR_ANSWER = (0x7C1, bytes.fromhex("027e00aaaaaaaaaa"), 0)
 PROCESS_ERROR = re.compile(r"(?im)^(?:traceback|fatal|exception|error:)|uncaught exception|process crashed")
 
 
-def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start: bool = False, radar: bool = True) -> dict:
+def start_card(answers: bool):
+  """Feed card the start of the recording in real time, with or without the radar's answer to "are you there"."""
+  def callback(rc, pm, msgs, fingerprint):
+    from openpilot.cereal import messaging
+    from openpilot.common.params import Params
+
+    rc.send_sync(pm, "can", messaging.new_message("can", 1))
+    pm.send("pandaStates", messaging.new_message("pandaStates", 1))
+    rc.send_sync(pm, "can", messaging.new_message("can", 1))
+    rc.wait_for_next_recv(True)
+    for m in (m for m in msgs if m.which() == "can"):
+      if Params().get("CarParams") is not None:
+        return
+      frames = [(frame.address, frame.dat, frame.src) for frame in m.can if frame.address != RADAR_ANSWER[0]]
+      if answers:
+        frames.append(RADAR_ANSWER)
+      event = messaging.new_message("can", len(frames))
+      for i, (address, dat, src) in enumerate(frames):
+        event.can[i].address, event.can[i].dat, event.can[i].src = address, dat, src
+      time.sleep(0.005)
+      rc.send_sync(pm, "can", event.to_bytes())
+      rc.wait_for_next_recv(True)
+    raise ValueError("card did not start with this recording")
+  return callback
+
+
+def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start: bool = False, radar: bool = True, answers: bool = True) -> dict:
   import openpilot.selfdrive.test.process_replay.process_replay as pr
 
   old_generate = pr.generate_environ_config
@@ -66,6 +97,7 @@ def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start:
       migration_module.migrate_all = cold_migrate_all
     try:
       cfg = pr.get_process_config("card")
+      cfg.init_callback = start_card(answers)
       saved_stdout, saved_stderr = os.dup(1), os.dup(2)
       with stdout_path.open("wb") as capture_stdout, stderr_path.open("wb") as capture_stderr:
         os.dup2(capture_stdout.fileno(), 1)
@@ -121,6 +153,8 @@ def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start:
         "openpilotLongitudinalControl": bool(cp.openpilotLongitudinalControl),
         "pcmCruise": bool(cp.pcmCruise),
         "radarUnavailable": bool(cp.radarUnavailable),
+        "alphaLongitudinalAvailable": bool(cp.alphaLongitudinalAvailable),
+        "no_answer": bool(cp.flags & VolkswagenFlags.NO_ANSWER),
         "safetyModel": str(cp.safetyConfigs[0].safetyModel) if len(cp.safetyConfigs) else None,
         "safetyParam": int(cp.safetyConfigs[0].safetyParam) if len(cp.safetyConfigs) else None,
       })
@@ -171,7 +205,14 @@ def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start:
         final_params["safetyModel"] != "noOutput"):
       raise RuntimeError(f"wrong manual camera profile: {final_params}")
     allowed_pairs, required_pairs = set(), set()
+  elif harness == 2 and vehicle == 1 and not answers:
+    if not (final_params["passive"] and final_params["dashcamOnly"] and final_params["no_answer"] and
+            final_params["alphaLongitudinalAvailable"] and final_params["safetyModel"] == "noOutput"):
+      raise RuntimeError(f"not passive although the car does not answer: {final_params}")
+    allowed_pairs, required_pairs = set(), set()
   elif harness == 2 and vehicle == 1:
+    if final_params["no_answer"]:
+      raise RuntimeError(f"the car's answer was not recognized: {final_params}")
     if final_params["networkLocation"] != "gateway" or final_params["passive"] or final_params["dashcamOnly"]:
       raise RuntimeError(f"wrong manual gateway profile: {final_params}")
     if final_params["openpilotLongitudinalControl"] != alpha_long or final_params["pcmCruise"] != (not alpha_long):
@@ -205,6 +246,7 @@ def replay(path: Path, vehicle: int, harness: int, alpha_long: bool, cold_start:
   return {
     "path": str(path),
     "cold_start": cold_start,
+    "answers": answers,
     "params": final_params,
     "stats": dict(sorted(stats.items())),
     "send_addresses": {hex(addr): count for addr, count in sorted(send_addresses.items())},
@@ -224,6 +266,7 @@ def main() -> int:
   parser.add_argument("--no-alpha-long", action="store_true")
   parser.add_argument("--cold-start", action="store_true")
   parser.add_argument("--no-radar", action="store_true", help="As with the radar fusion setting off")
+  parser.add_argument("--silent-car", action="store_true", help="The car never answers at the start")
   parser.add_argument("--json", type=Path)
   args = parser.parse_args()
 
@@ -232,15 +275,15 @@ def main() -> int:
   failed = False
   for path in args.paths:
     try:
-      result = replay(path, args.vehicle, args.harness, alpha_long, args.cold_start, not args.no_radar)
+      result = replay(path, args.vehicle, args.harness, alpha_long, args.cold_start, not args.no_radar, not args.silent_car)
     except Exception as exc:
       failed = True
       result = {"path": str(path), "ok": False, "error": f"{type(exc).__name__}: {exc}"}
     results.append(result)
     print(f"{path}: ok={result.get('ok')} {result.get('error', '')}".rstrip(), flush=True)
 
-  manifest = {"alpha_long": alpha_long, "radar": not args.no_radar, "cold_start": args.cold_start, "vehicle": args.vehicle, "harness": args.harness,
-              "results": results}
+  manifest = {"alpha_long": alpha_long, "radar": not args.no_radar, "cold_start": args.cold_start, "silent_car": args.silent_car,
+              "vehicle": args.vehicle, "harness": args.harness, "results": results}
   if args.json:
     args.json.parent.mkdir(parents=True, exist_ok=True)
     args.json.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
