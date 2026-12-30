@@ -45,10 +45,10 @@ cluster, start-stop and Front Assist unavailable, ACC faulted until the ignition
 A restarted panda has forgotten `set_can_fd_auto()`, which pandad called only when it connected. It then sends our
 32 byte ACC_18 as a classic CAN frame with 8 bytes, and reports no error. Messages that it forwards are not affected.
 
-| | 56 older starts, 41 with a takeover | 30 December |
+| | 54 older starts, 41 with a takeover | 30 December |
 | --- | --- | --- |
 | Panda started again after pandad had connected | 0 | 5 of 5 |
-| Radar answers our identification request (0x757) | 56 | 0 of 5 |
+| Radar answers our identification request (0x757) | 54 | 0 of 5 |
 | Gateway marks ACC_18 as bad (0x3DC bit 59) right after the takeover | 0 | 5 of 5 |
 | Brake system rejects ACC (0x139 bit 38) 0.15 s after the takeover | 0 | 5 of 5 |
 
