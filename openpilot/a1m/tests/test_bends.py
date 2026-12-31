@@ -20,7 +20,7 @@ from openpilot.selfdrive.controls.lib.bend_speed import (
 )
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.selfdrived.events import ET, Events
+from openpilot.selfdrive.selfdrived.events import ET, Alert, Events, Priority
 
 EventName = log.OnroadEvent.EventName
 TIGUAN = structs.CarParams(carFingerprint=CAR.VOLKSWAGEN_TIGUAN_MK3, openpilotLongitudinalControl=True)
@@ -191,17 +191,25 @@ class TestAlert(unittest.TestCase):
     alert, = events.create_alerts([kind])
     return alert
 
-  def test_other_alerts_go_first(self):
-    for event, kind in ((EventName.fcw, ET.PERMANENT), (EventName.steerSaturated, ET.WARNING), (EventName.driverDistracted1, ET.PERMANENT)):
+  def test_other_warnings_go_first(self):
+    for event, kind in ((EventName.fcw, ET.PERMANENT), (EventName.steerSaturated, ET.WARNING), (EventName.driverDistracted1, ET.PERMANENT),
+                        (EventName.driverUnresponsive1, ET.PERMANENT), (EventName.laneChangeBlocked, ET.WARNING)):
       stock = self.stock_alert(event, kind)
       self.assertEqual({ss.alertType for ss in self.run_alert(stock=stock)}, {stock.alert_type})
+    # The approach warning of the radar, after its sound
+    stock = Alert("Brake: slower vehicle ahead", "", log.SelfdriveState.AlertStatus.userPrompt, log.SelfdriveState.AlertSize.small,
+                  Priority.LOW, structs.CarControl.HUDControl.VisualAlert.none, log.SelfdriveState.AudibleAlert.none, 1.)
+    stock.alert_type = "a1mApproach/warning"
+    self.assertEqual({ss.alertType for ss in self.run_alert(stock=stock)}, {stock.alert_type})
 
-  def test_silent_override_alerts_do_not_hide_it(self):
-    # selfdrived has one of them all the time while the driver is on the accelerator or the wheel
-    for event, kind in ((EventName.gasPressedOverride, ET.OVERRIDE_LONGITUDINAL), (EventName.steerOverride, ET.OVERRIDE_LATERAL)):
+  def test_silent_information_does_not_hide_it(self):
+    # selfdrived has an override alert all the time while the driver is on the accelerator or the wheel, and "Changing Lanes" on an exit
+    for event, kind in ((EventName.gasPressedOverride, ET.OVERRIDE_LONGITUDINAL), (EventName.steerOverride, ET.OVERRIDE_LATERAL),
+                        (EventName.laneChange, ET.WARNING), (EventName.preLaneChangeRight, ET.WARNING), (EventName.fanMalfunction, ET.PERMANENT)):
       shown = [ss for ss in self.run_alert(stock=self.stock_alert(event, kind)) if ss.alertType == ALERT_TYPE]
       self.assertTrue(shown)
       self.assertEqual((str(shown[0].alertSound), str(shown[0].alertHudVisual)), ("prompt", "steerRequired"))
+      self.assertEqual((shown[0].alertText1, shown[0].alertText2), ("Sharp bend: prepare to take over", ""))
 
   def test_way_to_the_instrument_cluster(self):
     from openpilot.selfdrive.controls.controlsd import Controls

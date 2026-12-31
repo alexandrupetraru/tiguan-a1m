@@ -45,11 +45,12 @@ wide in 26 of 57 bends.
 
 [bend_alert.py](../../openpilot/a1m/bend_alert.py) warns if the bend still needs 2.5 m/s² or more within 3 s while
 openpilot steers. That is mostly the case when the driver is on the accelerator, since the slowdown does nothing then.
-selfdrived always has a silent alert without text while the driver is on the accelerator or the wheel. It does not hide
-the warning.
 While AutoSpeed controls the speed, its planned braking is taken into account. The A1M shows "Sharp bend: prepare to
 take over" with its prompt sound. The instrument cluster shows VW's request to take over the steering with its gong
-(`LDW_02`, text 8 and `LDW_Gong`). Other alerts go first. In drive 129 it would have come 3.7 s before the fault.
+(`LDW_02`, text 8 and `LDW_Gong`). In drive 129 it would have come 3.7 s before the fault.
+
+Other warnings go first. Silent information such as "Changing Lanes" does not: in drive 133 it hid the warning for two
+seconds on an exit, and what was left of it came without sound.
 
 ## Checking drives
 

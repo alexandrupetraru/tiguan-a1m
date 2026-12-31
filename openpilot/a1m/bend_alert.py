@@ -85,12 +85,12 @@ class BendAlert:
     try:
       now = time.monotonic()
       self._update(sm, cs, now)
-      # Any other alert goes first. The warning is not kept for later. While the driver is on the accelerator or the wheel,
-      # which is when it matters most, there is an alert without any text or sound that does not count.
-      other = ss.alertText1 or ss.alertSize.raw or ss.alertSound.raw or ss.alertHudVisual.raw
+      # Other warnings go first. Silent information does not: "Changing Lanes" hid this one for two seconds on an exit
+      # (drive 133), and selfdrived always has an alert without text while the driver is on the accelerator or the wheel.
+      other = ss.alertStatus.raw or ss.alertSound.raw or ss.alertHudVisual.raw
       if other or not (now - self.start < SHOW and ss.enabled and ss.active):
         return
-      ss.alertText1 = self.text
+      ss.alertText1, ss.alertText2 = self.text, ""
       ss.alertSize = SS.AlertSize.small
       ss.alertStatus = SS.AlertStatus.userPrompt
       ss.alertType = ALERT_TYPE
