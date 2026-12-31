@@ -27,9 +27,8 @@ prove that the rack is safe there.
 [bend_speed.py](../../openpilot/selfdrive/controls/lib/bend_speed.py) is one more candidate of the planner. The planner
 takes the lowest of all, so it can only slow the car down. It takes the curvature and distance of every point of the
 model's path within 5 s, the speed that keeps the point at the aim, and the constant braking that reaches this speed in
-time. It brakes with at most 2.5 m/s² and holds the speed inside the bend. The braking that is already under way counts,
-and once no more is needed it comes off the brakes quickly, so that the car does not become slower than necessary. The
-curvature of far points is raised by up to 30 %, because the model sees less of a bend the further away it is:
+time. It brakes with at most 2.5 m/s² and holds the speed inside the bend. The braking that is already under way counts.
+The curvature of far points is raised by up to 25 %, because the model sees less of a bend the further away it is:
 
 | Before the bend | The model saw at least 60 % of its real curvature (76 bends) |
 | --- | --- |
@@ -37,6 +36,18 @@ curvature of far points is raised by up to 30 %, because the model sees less of 
 | 3 s | 95 % |
 | 4 s | 86 % |
 | 6 s | 56 % |
+
+A long bend is driven right at the limit, so the car must not react to every flicker of the model. In drive 133 it did:
+on two tight loop ramps at 25 km/h it touched the brakes 11 times in 46 seconds. The car follows a request exactly
+(gain 1.0, 0.35 s late), so the request has to be smooth:
+
+- The model's curvature of one place of the road changes by a few percent from frame to frame. It is remembered for every
+  metre of the road ahead and averaged over 0.5 s. This does not delay the braking, because a bend stays where it is while
+  the car comes closer. A place that looks more than 15 % tighter or wider than known is believed almost at once.
+- A small excess of speed is settled in 0.6 s and a small reserve in 3 s, so that the car does not speed up inside a bend
+  just to brake again. There is no threshold between braking and not braking any more.
+- The request is smoothed over 0.3 s. It changes by at most 2.5 m/s³ for braking, 3 m/s³ off the brakes, so that they are not
+  applied longer than a bend needs, and 1.5 m/s³ for speeding up.
 
 Steering is not limited. A limit of 2.49 m/s² without slowing down would have made the car run more than half a metre
 wide in 26 of 57 bends.
@@ -62,11 +73,12 @@ It runs the real code on recordings, with a car that slows down. Result for 16.5
 
 | | Normal | Aggressive |
 | --- | --- | --- |
-| Bends with AutoSpeed in control at 2.5 m/s² or more | 17 -> 0 of 22, highest 2.29 | 17 -> 0 of 22, highest 2.40 |
-| Typical speed difference in these bends | 8 km/h | 6 km/h |
-| Slower than the tightest point needs | 1.7 km/h, at most 5.4 | 1.6 km/h, at most 5.4 |
-| Slowdowns without a real bend | 13 | 13 |
-| Extra time | 21 s per hour | 19 s per hour |
+| Bends with AutoSpeed in control at 2.5 m/s² or more | 17 -> 0 of 23, highest 2.29 | 17 -> 0 of 23, highest 2.34 |
+| Typical speed difference in these bends | 9 km/h | 8 km/h |
+| Slower than the tightest point needs | 1.9 km/h, at most 6.7 | 1.9 km/h, at most 6.8 |
+| The request changes its direction in 10 s (before the smoothing: 12) | 4.0 times | 4.1 times |
+| Slowdowns without a real bend | 14 | 11 |
+| Extra time | 23 s per hour | 21 s per hour |
 | Warnings in 9.6 h of steering | 0 | 1 |
 
 At the recorded speeds the warning would have come 70 times.

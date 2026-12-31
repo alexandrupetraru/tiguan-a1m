@@ -24,6 +24,7 @@ CRAWL = 1.5        # m/s, below this the recording is followed as it is
 DELAY = 6          # steps until the car reacts, plus LAG
 LAG = 0.25         # s
 SMOOTH = 7         # samples of the yaw rate
+TURN = 0.15        # m/s^2, smaller changes of the request are not felt
 
 
 def extract(row):
@@ -57,6 +58,18 @@ def groups(mask, gap):
   return list(zip(i[np.r_[0, cut + 1]], i[np.r_[cut, len(i) - 1]], strict=True))
 
 
+def turns(x, size=TURN):
+  """How often x changes its direction by more than size."""
+  n, up, low, high = 0, None, x[0], x[0]
+  for value in x:
+    low, high = min(low, value), max(high, value)
+    if up is not False and value < high - size:
+      n, up, low, high = n + 1, False, value, value
+    elif up is not True and value > low + size:
+      n, up, low, high = n + 1, True, value, value
+  return n
+
+
 def simulate(job):
   name, state, distance, curvature, mode = job
   c = dict(zip(FIELDS, state.T, strict=True))
@@ -69,7 +82,7 @@ def simulate(job):
 
   bend = BendSpeed(LATERAL_ACCEL[mode])
   warnings = {"recorded": BendWarning(), "simulated": BendWarning()}
-  speed, asked = np.full(n, np.nan), np.zeros(n)
+  speed, asked, decided = np.full(n, np.nan), np.zeros(n), [[]]
   warned = {k: [] for k in warnings}
   for i in range(n):  # the warning at the recorded speed, whoever controlled it
     if c["lat"][i] and warnings["recorded"].update(needed_lateral_accel(distance[i], curvature[i], c["v"][i], c["a"][i], c["requested"][i])):
@@ -95,6 +108,9 @@ def simulate(job):
     plan = follow if limit is None else min(follow, limit)
     if limit is not None and limit < follow:
       asked[i] = min(asked[i], limit)
+      decided[-1].append(limit)
+    elif decided[-1]:
+      decided.append([])
     if c["lat"][i] and warnings["simulated"].update(needed_lateral_accel(distance[i], curvature[i], v, plan, c["requested"][i])):
       warned["simulated"].append(i)
     queue.append(plan)
@@ -123,7 +139,9 @@ def simulate(job):
     s = slice(i, min(j + 60, n))
     needless += before[s].max() < .85 * LATERAL_ACCEL[mode] and (c["v"][s] - speed[s]).max() > 1.
   moving = c["v"] > CRAWL
+  decided = [d for d in decided if len(d) * STEP >= 1.]
   return {"bends": bends, "slowdowns": len(slowdowns), "needless": needless, "hours": dt.sum() / 3600.,
+          "turns": sum(turns(d) for d in decided), "decided": sum(map(len, decided)) * STEP,
           "steering": float((dt * c["lat"]).sum() / 3600.), "lost": float((dt[moving] * (c["v"][moving] / speed[moving] - 1.)).sum()),
           "warned": {k: len(w) for k, w in warned.items()}}
 
@@ -171,6 +189,8 @@ def main():
       steering = sum(r["steering"] for r in done)
       print(f"  slowdowns {sum(r['slowdowns'] for r in done) / hours:.0f} per hour, needless {sum(r['needless'] for r in done)}, "
             + f"{sum(r['lost'] for r in done) / hours:.0f} s longer per hour")
+      print(f"  the request changes its direction {10. * sum(r['turns'] for r in done) / max(sum(r['decided'] for r in done), 1.):.1f} times in 10 s "
+            + "while a bend decides the speed")
       print(f"  warnings in {steering:.1f} h of steering: {sum(r['warned']['recorded'] for r in done)} at the recorded speed, "
             + f"{sum(r['warned']['simulated'] for r in done)} with the slowdown")
       for b in sorted(bends, key=lambda b: -b["after"]) if args.list else ():
